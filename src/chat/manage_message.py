@@ -1017,7 +1017,7 @@ async def add_text_message_bounty(
     )
 
 
-async def is_spam(
+def is_spam(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     message_source: MessageSource,
