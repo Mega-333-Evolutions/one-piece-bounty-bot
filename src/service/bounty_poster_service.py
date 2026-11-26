@@ -1,10 +1,12 @@
 import asyncio
+import dataclasses
 import functools
 import itertools
 import logging
 import os
 import re
 import threading
+import time
 import unicodedata
 
 from confusable_homoglyphs import confusables
@@ -45,6 +47,10 @@ RAQM_AVAILABLE = pil_features.check("raqm")
 # Fallback name used in the extremely rare case where, after sanitization, nothing
 # usable is left of a player's name (e.g. it was made up entirely of emoji/symbols)
 BOUNTY_POSTER_FALLBACK_NAME = "Unknown"
+
+# A poster that took this many seconds (or more) to get ready is logged on INFO with where the
+# time went (the style, the profile photo, the drawing), the quicker ones only on DEBUG
+SLOW_POSTER_LOG_SECONDS = 1.5
 
 # Scripts a player's name can be shown in as-is, instead of being transliterated to English.
 # Each entry maps the Unicode script name (the prefix of unicodedata.name() for a character in
@@ -94,6 +100,22 @@ FANCY_FONT_LOOKALIKE_CHAR_MAP = {
     "Ꮋ": "H",  # Cherokee Letter Mi, used to look like "H"
     "Ꮿ": "W",  # Cherokee Letter Ya, used to look like "W"
     "Ꮇ": "M",  # Cherokee Letter Lu, used to look like "M"
+    # The rest of the alphabet that the "ᗩᗷᑕᗪᗴᖴᘜᕼ..." style of the fancy text generators is
+    # written with (the ones that unidecode read right already, like "ᗷ" or "ᕼ", aren't here)
+    "ᗩ": "A",  # Canadian Syllabics Carrier Po
+    "ᑕ": "C",  # Canadian Syllabics Ta
+    "ᗴ": "E",  # Canadian Syllabics Carrier Ga
+    "ᘜ": "G",  # Canadian Syllabics Carrier Jju
+    "ᓰ": "I",  # Canadian Syllabics Sii
+    "ᛕ": "K",  # Runic Letter Open-P
+    "ᑎ": "N",  # Canadian Syllabics Ti
+    "ᗝ": "O",  # Canadian Syllabics Carrier Tho
+    "ᑫ": "Q",  # Canadian Syllabics Ke
+    "ᔕ": "S",  # Canadian Syllabics Sha
+    "ᖶ": "T",  # Canadian Syllabics Blackfoot Wo
+    "ᗯ": "W",  # Canadian Syllabics Carrier Gu
+    "ᖻ": "Y",  # Canadian Syllabics Blackfoot Na
+    "ᘔ": "Z",  # Canadian Syllabics Carrier Ju
 }
 
 # Some stylised names spell a letter of the Latin alphabet with a character that isn't one:
@@ -111,7 +133,56 @@ STYLISED_LETTER_CHAR_MAP = {
     "И": "N",  # Cyrillic Capital Letter I, used as a mirrored "N"
     "и": "n",  # Cyrillic Small Letter I, used as a mirrored "n"
     "ʖ": "J",  # Latin Letter Inverted Glottal Stop, used as a "J"
+    # The small capitals of the fancy text generators ("ʟᴜғғʏ") are written with the Cyrillic "ғ"
+    # for the "F" (Unicode has a real small capital F, "ꜰ", but few generators use it), and the
+    # capital "Ғ" is a common stand-in for an "F" as well. unidecode reads them as the "g'" of
+    # the Kazakh letter, which isn't a word, so the "F" of "ʟᴜғғʏ" was left out ("LUY")
+    "ғ": "F",  # Cyrillic Small Letter Ghe With Stroke, used as a small capital "F"
+    "Ғ": "F",  # Cyrillic Capital Letter Ghe With Stroke, used as an "F"
 }
+
+# The same generators write the small capital "Q" ("ǫ") with the "o" with an ogonek, as there was
+# no small capital Q in Unicode for a long time (there is now: "ꞯ"). A real "ǫ" is an "o" (the
+# Navajo and the Old Norse ones), which is how unidecode reads it, so it is only read as the "Q"
+# inside a run of letters that has a small capital in it ("ǫᴜᴇᴇɴ"), where a letter that is none
+# of those can only be a stand-in. (See _read_stylised_letters)
+SMALL_CAPITAL_STAND_IN_CHAR_MAP = {
+    "ǫ": "Q",  # Latin Small Letter O With Ogonek, used as a small capital "Q"
+}
+
+# The Unicode name of a letter that is a stylised "A"-"Z" and nothing else, for the ones that
+# unidecode has no letter for (it gives nothing, or the letter between brackets): the ones that
+# are named after the letter they are ("NEGATIVE SQUARED LATIN CAPITAL LETTER A", "LATIN LETTER
+# SMALL CAPITAL F", "MODIFIER LETTER SMALL C"), so the letter is not a guess. The regional
+# indicator letters aren't here: two of them together are the flag of a country, which is
+# what they nearly always are in a name, and a flag is not a part of a name
+_NAMED_LATIN_LETTER = re.compile(
+    r"(?:(?:NEGATIVE )?(?:CIRCLED|SQUARED|PARENTHESIZED) LATIN|MODIFIER LETTER)"
+    r" (?P<case>CAPITAL|SMALL)(?: LETTER)? (?P<letter>[A-Z])"
+    r"|LATIN LETTER SMALL CAPITAL (?P<small_capital>[A-Z])"
+)
+
+# What a letter's Unicode name says it is a letter of the Latin alphabet, as opposed to the ones of
+# the other scripts: "LATIN ..." (the small capitals and the fullwidth letters are named like
+# that too), the mathematical ones ("MATHEMATICAL BOLD CAPITAL A", but not the Greek ones that are
+# named "MATHEMATICAL BOLD CAPITAL ALPHA") and the superscript ones ("MODIFIER LETTER SMALL C")
+_LATIN_LETTER_NAME = re.compile(
+    r".*\bLATIN\b.*"
+    r"|MATHEMATICAL .* (?:CAPITAL|SMALL) [A-Z]"
+    r"|MODIFIER LETTER (?:CAPITAL|SMALL) [A-Z]"
+)
+
+# The scripts that the poster has no font for and that names are decorated with ("ツ" is the
+# smiley of "Luffy ツ", the Chinese characters are the "kanji" of a username, and so on):
+# the kana, the Chinese characters, the Hangul, the Bopomofo and the Yi syllables, and the
+# marks that go with them ("ー", "々"), by their Unicode name. The enclosed and half width ones are
+# named after them too ("HALFWIDTH KATAKANA LETTER TU", "CIRCLED IDEOGRAPH ONE")
+_EAST_ASIAN_CHAR_NAME = re.compile(
+    r"(?:(?:HALFWIDTH|CIRCLED|PARENTHESIZED) )?"
+    r"(?:CJK|HIRAGANA|KATAKANA|HANGUL|BOPOMOFO|YI|KANGXI|IDEOGRAPH|IDEOGRAPHIC"
+    r"|TANGUT|NUSHU|KHITAN)"
+    r"\b"
+)
 
 
 def _is_part_of_letters(char: str) -> bool:
@@ -134,7 +205,8 @@ def _is_latin_letter(char: str) -> bool:
     """
     Whether a character is a letter of the Latin alphabet, by its Unicode name ("LATIN CAPITAL
     LETTER A WITH CIRCUMFLEX"; the small capitals and the fullwidth letters are named like that
-    too), as opposed to the ones of the other scripts (a Cyrillic one, ...). The characters of
+    too, and so are the mathematical ones and the superscript ones, see _LATIN_LETTER_NAME), as
+    opposed to the ones of the other scripts (a Cyrillic one, ...). The characters of
     STYLISED_LETTER_CHAR_MAP never count, not even the "ʖ" ("LATIN LETTER INVERTED GLOTTAL STOP"):
     they are what is being decided on
     :param char: A single character
@@ -144,8 +216,51 @@ def _is_latin_letter(char: str) -> bool:
     return (
         char not in STYLISED_LETTER_CHAR_MAP
         and char.isalpha()
-        and "LATIN" in unicodedata.name(char, "")
+        and _LATIN_LETTER_NAME.fullmatch(unicodedata.name(char, "")) is not None
     )
+
+
+def _is_small_capital(char: str) -> bool:
+    """
+    Whether a character is one of the small capitals of the fancy text generators ("ʟ", "ᴜ", "ᴀ")
+    :param char: A single character
+    :return: True if it is one
+    """
+
+    return "SMALL CAPITAL" in unicodedata.name(char, "")
+
+
+def _get_named_latin_letter(char: str) -> str | None:
+    """
+    Gets the letter of the Latin alphabet that a character is the stylised version of, when its
+    Unicode name says it (see _NAMED_LATIN_LETTER): "🅵" (NEGATIVE SQUARED LATIN CAPITAL LETTER F)
+    -> "F", "ꜰ" (LATIN LETTER SMALL CAPITAL F) -> "F", "ᶜ" (MODIFIER LETTER SMALL C) -> "c"
+    :param char: A single character
+    :return: The letter, or None if the name of the character doesn't say it
+    """
+
+    match = _NAMED_LATIN_LETTER.fullmatch(unicodedata.name(char, ""))
+    if match is None:
+        return None
+
+    if match["small_capital"]:
+        return match["small_capital"]
+
+    return match["letter"].lower() if match["case"] == "SMALL" else match["letter"]
+
+
+@functools.lru_cache(maxsize=8192)
+def _is_east_asian_char(char: str) -> bool:
+    """
+    Whether a character is one of the kana, the Chinese characters, the Hangul or the other
+    East Asian scripts (see _EAST_ASIAN_CHAR_NAME). The poster can't print them, and what
+    unidecode makes of them is only the sound they have in Japanese, Chinese or Korean ("ツ" ->
+    "tsu"), which isn't what they are in a name that has them as a decoration
+    :param char: A single character
+    :return: True if it is one
+    """
+
+    return _EAST_ASIAN_CHAR_NAME.match(unicodedata.name(char, "")) is not None
 
 
 def _read_stylised_letters(name: str) -> str:
@@ -177,11 +292,13 @@ def _read_stylised_letters(name: str) -> str:
             if not (leading and trailing):
                 leading, body, trailing = "", part, ""
 
-            part = (
-                leading
-                + "".join(STYLISED_LETTER_CHAR_MAP.get(char, char) for char in body)
-                + trailing
-            )
+            # A letter that is a stand-in for one of the small capitals is one only when the run
+            # has small capitals of its own (SMALL_CAPITAL_STAND_IN_CHAR_MAP)
+            stand_ins = dict(STYLISED_LETTER_CHAR_MAP)
+            if any(_is_small_capital(char) for char in part):
+                stand_ins.update(SMALL_CAPITAL_STAND_IN_CHAR_MAP)
+
+            part = leading + "".join(stand_ins.get(char, char) for char in body) + trailing
 
         parts.append(part)
 
@@ -313,12 +430,13 @@ def _get_drawable_replacement(char: str) -> str:
     Gets what to draw on the poster instead of a character the Latin font has no glyph for: the
     Latin letters/digits the name would get on any other poster (see get_bounty_poster_name, e.g.
     the small capital "ɴ" -> "N"), or nothing at all if there are none (decorative symbols, emoji
-    ...)
+    ...). The East Asian characters ("ツ") are left out: a name that is drawn like this has
+    letters of its own to show, so they are a decoration of it
     :param char: A single character
     :return: The replacement, which can be empty
     """
 
-    replacement = get_bounty_poster_name(char)
+    replacement = get_bounty_poster_name(char, spell_out_east_asian=False)
 
     # unidecode turns some of the small capitals into a lowercase letter ("ɴ" -> "n"), but a small
     # capital is meant to look like a capital letter. (On the other posters it makes no difference,
@@ -557,7 +675,7 @@ def _is_symbol_or_punctuation(char: str) -> bool:
     return unicodedata.category(char)[0] in ("S", "P")
 
 
-def get_bounty_poster_name(name: str) -> str:
+def get_bounty_poster_name(name: str, spell_out_east_asian: bool = True) -> str:
     """
     Sanitizes a name for use on a wanted poster, for scripts that aren't shown as-is (see
     NATIVE_SCRIPT_FONT_MAP / get_native_script).
@@ -592,10 +710,21 @@ def get_bounty_poster_name(name: str) -> str:
     safety net, before finally falling back to unidecode.
 
     A few characters that stylised names spell their letters with ("$" for "S", "И" for "N", "ʖ"
-    for "J": "$ÂИʖĪ" is "SANJI") are read as those letters first, but only in a name written with
-    Latin letters (see STYLISED_LETTER_CHAR_MAP / _read_stylised_letters), so that real Russian
-    names and the like keep being transliterated as they were
+    for "J": "$ÂИʖĪ" is "SANJI"; the "ғ" of "ʟᴜғғʏ" for the "F") are read as those letters
+    first, but only in a name written with Latin letters (see STYLISED_LETTER_CHAR_MAP /
+    _read_stylised_letters), so that real Russian names and the like keep being transliterated
+    as they were. The squared, circled and superscript letters of the fancy text generators that
+    unidecode has no letter for are read as the letter their Unicode name says they are (see
+    _get_named_latin_letter)
+
+    The kana, the Chinese characters and the Hangul can't be printed on the poster either, and
+    unidecode can only give the sound they have in their languages, which is not what they are
+    in a name that has them as a decoration ("Luffy ツ" is not "Luffy tsu"). So that the poster
+    only shows what can be shown, they're left out like the symbols are, unless they are asked to
+    be spelled out: a name made only of them has nothing else to show (see
+    get_bounty_poster_names)
     :param name: The raw name to sanitize, as it is on Telegram
+    :param spell_out_east_asian: False to leave the East Asian characters out of the name
     :return: The sanitized name, safe to pass to the poster generator
     """
 
@@ -610,11 +739,22 @@ def get_bounty_poster_name(name: str) -> str:
             kept_chars.append(" ")
             continue
 
+        if not spell_out_east_asian and _is_east_asian_char(char):
+            continue
+
         if char in FANCY_FONT_LOOKALIKE_CHAR_MAP:
             kept_chars.append(FANCY_FONT_LOOKALIKE_CHAR_MAP[char])
             continue
 
         transliterated = unidecode(char).strip()
+
+        # unidecode reads the Cyrillic letters that have a stroke or a descender ("Ғ", "Қ", "Ң",
+        # "Ґ" ...) and a few others as the Latin letter they sound like followed by an apostrophe
+        # ("g'", "k'", "kh'"). The apostrophe marks the difference between them and the plain
+        # letter, it isn't a part of the name: without it they're the letters of the name
+        # (otherwise they were left out of it, like the "Ғ" of "Ғабит")
+        if char.isalpha() and re.fullmatch(r"[A-Za-z]+'+", transliterated):
+            transliterated = transliterated.rstrip("'")
 
         # If unidecode's transliteration is already a single clean letter/digit, trust it --
         # this is the common, correct case (accented letters, fullwidth forms, fancy
@@ -623,6 +763,13 @@ def get_bounty_poster_name(name: str) -> str:
         # already-correct "I"
         if len(transliterated) == 1 and transliterated.isalnum():
             kept_chars.append(transliterated)
+            continue
+
+        # A stylised letter that unidecode gives nothing for (or only the letter between brackets:
+        # "🅵" -> "[F]") but that is named after the letter it is
+        named_letter = _get_named_latin_letter(char)
+        if named_letter is not None:
+            kept_chars.append(named_letter)
             continue
 
         # Otherwise the transliteration is either empty or multiple characters -- suspicious
@@ -659,9 +806,31 @@ def get_bounty_poster_name(name: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-async def get_bounty_poster(
-    update: Update, user: User, telegram_user=None
-) -> str:
+def get_bounty_poster_names(raw_first_name: str, raw_last_name: str) -> tuple[str, str]:
+    """
+    Sanitizes the first and the last name of a user for the wanted poster (see
+    get_bounty_poster_name). The kana, the Chinese characters and the Hangul that are in them
+    are left out, as the poster can't print them and their sound in Japanese, Chinese or Korean
+    ("ツ" -> "tsu") isn't a part of the name when it's a decoration of it, as in "Luffy ツ". Only
+    when there is nothing else to show on the poster of a user (a name that is "田中" or "ルフィ")
+    they are spelled out, so that it isn't an "Unknown" pirate. The decision is made for the two
+    names together: "ツ" as a first name and "Luffy" as the last one is a Luffy
+    :param raw_first_name: The first name, as it is on Telegram
+    :param raw_last_name: The last name, as it is on Telegram
+    :return: The first and the last name, as they're written on the poster
+    """
+
+    first_name = get_bounty_poster_name(raw_first_name, spell_out_east_asian=False)
+    last_name = get_bounty_poster_name(raw_last_name, spell_out_east_asian=False)
+
+    if not first_name and not last_name:
+        first_name = get_bounty_poster_name(raw_first_name)
+        last_name = get_bounty_poster_name(raw_last_name)
+
+    return first_name, last_name
+
+
+async def get_bounty_poster(update: Update, user: User, telegram_user=None) -> str:
     """
     Gets the bounty poster of a user
     :param update: Telegram update
@@ -690,17 +859,31 @@ async def get_bounty_poster(
     else:
         # The underlying poster generator renders names as "LAST FIRST".
         # Swap inputs so the poster displays "FIRST LAST".
-        poster_first_name = get_bounty_poster_name(raw_first_name)
-        poster_last_name = get_bounty_poster_name(raw_last_name)
+        poster_first_name, poster_last_name = get_bounty_poster_names(
+            raw_first_name, raw_last_name
+        )
 
         # If sanitization stripped everything (e.g. an emoji-only name), fall back to a
         # placeholder rather than showing a blank name on the poster
         if not poster_first_name and not poster_last_name:
             poster_first_name = BOUNTY_POSTER_FALLBACK_NAME
 
-    portrait = await get_user_profile_photo(update, telegram_user)
+    # What the poster of the user looks like (the capture condition, the effects, the stamp) is
+    # decided here, on the thread of the update, and not by the thread that draws the poster: it
+    # takes the database (four queries), and the drawing thread has a connection of its own that
+    # nothing keeps alive between two posters (the one of the update is opened and closed with
+    # every update), which makes the first poster after a quiet while pay for a new connection,
+    # or for the failure of the one that the database has closed on its own meanwhile
+    started_at = time.perf_counter()
+    style = get_poster_style(user)
+    style_seconds = time.perf_counter() - started_at
 
-    return await asyncio.to_thread(
+    started_at = time.perf_counter()
+    portrait = await get_user_profile_photo(update, telegram_user)
+    photo_seconds = time.perf_counter() - started_at
+
+    started_at = time.perf_counter()
+    poster_path = await asyncio.to_thread(
         _generate_poster_sync,
         user,
         portrait,
@@ -710,36 +893,47 @@ async def get_bounty_poster(
         native_script_text,
         raw_first_name,
         raw_last_name,
+        style,
+    )
+    draw_seconds = time.perf_counter() - started_at
+
+    # Where the time of a slow /status went: shown when the whole poster took long, otherwise
+    # only when the log is on debug
+    total_seconds = style_seconds + photo_seconds + draw_seconds
+    logging.log(
+        logging.INFO if total_seconds >= SLOW_POSTER_LOG_SECONDS else logging.DEBUG,
+        f"Bounty poster of user {user.tg_user_id} drawn in {total_seconds:.2f}s: "
+        f"style {style_seconds:.2f}s, profile photo {photo_seconds:.2f}s"
+        f"{' (none)' if portrait is None else ''}, drawing {draw_seconds:.2f}s",
     )
 
+    return poster_path
 
-def _generate_poster_sync(
-    user: User,
-    portrait,
-    poster_first_name: str,
-    poster_last_name: str,
-    native_script: str | None,
-    native_script_text: str | None,
-    raw_first_name: str,
-    raw_last_name: str,
-) -> str:
+
+@dataclasses.dataclass(frozen=True)
+class PosterStyle:
     """
-    Does the actual CPU-bound poster generation (font loading/shaping, image compositing,
-    resizing, disk I/O) synchronously. Only ever called through asyncio.to_thread from
-    get_bounty_poster, so this blocking work runs on a separate thread instead of stalling the
-    single-threaded event loop (and with it, every other scheduled task in the Bot - e.g. a
-    game's start countdown - for however long generation takes) while it runs
-    :return: The path to the generated poster
+    What the poster of a user looks like because of what the user is: the capture condition
+    ("dead or alive"), the effects over the portrait and the stamp
+    """
+
+    capture_condition: CaptureCondition = CaptureCondition.DEAD_OR_ALIVE
+    effects: tuple[Effect, ...] = ()
+    stamp: Stamp | None = None
+
+
+def get_poster_style(user: User) -> PosterStyle:
+    """
+    Gets the capture condition, the effects and the stamp of the poster of a user: "only alive"
+    for who ate a devil fruit, "only dead" and a lightning effect for the admins, the Pirate King
+    and the Legendary Pirates, a frost effect and the warlord stamp for the warlords, and the stamp
+    of the boss (there are four database queries in this: call it from the thread of the update,
+    which is the one that has the connection to the database)
+    :param user: The user to get the style of the poster of
+    :return: The style
     """
 
     from src.service.user_service import get_boss_type
-
-    wanted_poster = WantedPoster(
-        portrait=portrait,
-        first_name=poster_last_name,
-        last_name=poster_first_name,
-        bounty=user.bounty,
-    )
 
     capture_condition: CaptureCondition = CaptureCondition.DEAD_OR_ALIVE
     effects: list[Effect] = []
@@ -770,6 +964,46 @@ def _generate_poster_sync(
             else:
                 stamp = Stamp.DO_NOT_ENGAGE
 
+    return PosterStyle(capture_condition=capture_condition, effects=tuple(effects), stamp=stamp)
+
+
+def _generate_poster_sync(
+    user: User,
+    portrait,
+    poster_first_name: str,
+    poster_last_name: str,
+    native_script: str | None,
+    native_script_text: str | None,
+    raw_first_name: str,
+    raw_last_name: str,
+    style: PosterStyle | None = None,
+) -> str:
+    """
+    Does the actual CPU-bound poster generation (font loading/shaping, image compositing,
+    resizing, disk I/O) synchronously. Only ever called through asyncio.to_thread from
+    get_bounty_poster, so this blocking work runs on a separate thread instead of stalling the
+    single-threaded event loop (and with it, every other scheduled task in the Bot - e.g. a
+    game's start countdown - for however long generation takes) while it runs
+    :param style: What the poster looks like because of what the user is, as get_poster_style
+    gives it. Not given: it is decided here, on this thread, which takes a database connection
+    of its own, so get_bounty_poster always gives it
+    :return: The path to the generated poster
+    """
+
+    if style is None:
+        style = get_poster_style(user)
+
+    capture_condition: CaptureCondition = style.capture_condition
+    effects: list[Effect] = list(style.effects)
+    stamp: Stamp | None = style.stamp
+
+    wanted_poster = WantedPoster(
+        portrait=portrait,
+        first_name=poster_last_name,
+        last_name=poster_first_name,
+        bounty=user.bounty,
+    )
+
     poster_path = wanted_poster.generate(
         output_poster_path=generate_temp_file_path(c.BOUNTY_POSTER_EXTENSION),
         portrait_vertical_align=VerticalAlignment.TOP,
@@ -795,8 +1029,9 @@ def _generate_poster_sync(
             # it using the normal Latin transliteration fallback instead
             logging.error(f"Native script name rendering failed, falling back to Latin: {e}")
 
-            fallback_first_name = get_bounty_poster_name(raw_first_name)
-            fallback_last_name = get_bounty_poster_name(raw_last_name)
+            fallback_first_name, fallback_last_name = get_bounty_poster_names(
+                raw_first_name, raw_last_name
+            )
             if not fallback_first_name and not fallback_last_name:
                 fallback_first_name = BOUNTY_POSTER_FALLBACK_NAME
 

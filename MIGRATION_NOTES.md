@@ -3608,6 +3608,13 @@ hash of, one never seen) and names with `_`, `.`, `-`, brackets and letters outs
 
 ## Round 12 (Nov 17 to Nov 20): the Reddit posts as rich messages, a Reddit Post setting, posts from other subreddits when there is nothing new, videos with sound and subtitles, spoilers, and posts from a link
 
+> **Round 13 changed parts of this section (see Round 13 below).** The posts are sent over MTProto with Telethon, not over the
+> HTTP Bot API (so part 5 and `TELEGRAM_BOT_API_URL` no longer apply). The description is in a "Show Description" block that
+> closes, not in a quote with the subreddit as its author, and it can have 32,768 characters, not 3000 (so the layout and what is
+> said of the description here are the old ones). The button says "Reddit Post Link" and its colour changes with every post.
+> Everything is uploaded from files (the media "by address" is not used any more), and a Telegram timeout no longer marks a post
+> as seen. The rest of this section (the setting, the other subreddits, the videos, the spoilers and the posts from a link) holds.
+
 What you asked, in the order of your messages (Nov 17 with the screen recording, Nov 18 with the two later ones):
 
 1. A **Reddit Post** on / off option in the Features settings of the support group.
@@ -3734,6 +3741,8 @@ spoiler is cut with the spoiler closed. If the whole post is a spoiler, one cove
 inside spoilers.
 
 ### 5. How the message is sent (`rich_message_utils.py`, `reddit_service.py`)
+
+> **Replaced in Round 13:** the posts go over MTProto (Round 13, parts 1 and 2). This is how it was in zip 30.
 
 **Rich messages can only be sent through the HTTP Bot API** (`sendRichMessage`); Telethon, which the rest of the bot uses
 (MTProto), has no way to send them. So this part of the bot calls the Bot API with `requests` in a thread (the bot does not
@@ -3862,6 +3871,214 @@ the types of Bot API 10.4 (Telegram's own description of the API: required field
   test.
 - A video that is over 48 MB in every quality is left out of the post (the rest is sent).
 
+## Round 13 (Nov 20 to Nov 26): the Reddit posts over MTProto with a "Show Description" block, FastTelethon + cryptg + uvloop, a faster /status, and the poster names
+
+This is zip 31 (the changed files against zip 30). **It changes parts of Round 12**: see the note at the top of Round 12.
+
+What you asked, in the order of your messages:
+
+1. (Nov 20, with the log lines `Timed out calling sendRichMessage of the Bot API`) The Reddit posts were not arriving, not even the
+   ones of the timer. "Why use the Bot API when Telethon uses MTProto?" (and Telethon 1.46 is out).
+2. (Nov 21) A rich message can have 32,768 characters: why 3000, and why a cut description? Remove the quote and the subreddit name
+   (it isn't a quote, so it has no author), use a **Show Description** block, make the description look as good as it can inside it,
+   and change the colour of the button with every post.
+3. (Nov 21) Use cryptg, FastTelethon and uvloop wherever possible (the bounty poster upload and more); uvloop for the speed of the messages.
+4. (Nov 22) What I called a "fast upload" was not what you asked for: it is **FastTelethon, the gist of painor**. And /status takes
+   5 to 8 seconds while the other commands answer in 2.
+5. (Nov 22) The poster name "𝙼𝙾𝙽𝙺𝙴𝚈 .D ʟᴜғғʏ ツ": show a character if the poster can draw it, otherwise leave it out completely (the
+   ツ was spelled out), and where is the F of LUFFY?
+
+### What a post looks like now
+
+```
+# **Title of the post**              heading 1, bold, not a link
+
+[ picture / video / GIF ]            several of them: one slideshow that you slide through
+                                     (all under Telegram's spoiler when the Reddit post has one)
+
+> Show Description                   a block that opens and closes; it arrives closed. The description is
+                                     inside it, formatted like on Reddit (see 3)
+
+#Reddit
+
+          [ Reddit Post Link ]       centred, opens the post on Reddit; its colour changes with every post
+```
+
+- No quote, no subreddit name, no username: it is not a quote, so there is no author.
+- A post without a description has no "Show Description" block. A post without media is title, block, #Reddit and button.
+- A post that only shares a page (a link post) has the address of the page between the media and the block, not inside the block,
+  where it would be hidden.
+- A post with a spoiler: its media, its description and the address of its page are under Telegram's spoiler. The title is not.
+- The button says **Reddit Post Link** (it said "Reddit post link").
+
+### 1. The posts go over MTProto, with Telethon (`rich.py`, `_bot.py`, `rich_message_utils.py`, `reddit_service.py`, `requirements.txt`)
+
+You were right: Telethon 1.45 and later has the rich message in its own TL types (`InputRichMessage` in `messages.SendMessage`, the
+`PageBlock*` and `RichText*` ones), so Round 12 did not need the HTTP Bot API.
+
+- `rich_message_utils.py` and `reddit_post_utils.py` still write the message as the same list of blocks (dicts; only the way of writing
+  them down is the one of the Bot API documentation). `src/tg_compat/rich.py` turns them into Telethon's TL objects and sends them
+  with the connection the bot already has. No HTTP call to the Bot API is made any more (the `requests` call that carried the bot token
+  is gone), and `TELEGRAM_BOT_API_URL` is removed (it is not read: take it out of your environment if you set it).
+- **Everything is uploaded from files**, pictures, videos and GIFs (the "media by address", where Telegram is asked to fetch from
+  Reddit, is gone). A video needs its size and duration with MTProto: `probe_video` in `reddit_media_utils.py` gets them with
+  ffmpeg (no ffprobe needed). A video of more than 48 MiB is still left out, as in Round 12.
+- The uploads go through the FastTelethon client (section 4). The request that sends the message waits 120 s and is made twice
+  with the same random id, which Telegram does not send twice.
+- `requirements.txt`: `Telethon>=1.45,<2.0` (1.45 is the first with the block of buttons). pip takes the newest below 2.0, which
+  is 1.46.0 today. With an older Telethon the bot still starts: `check_telethon_supports_rich_messages()` makes the rich message
+  fail as a BadRequest and the posts go the old way (see 2).
+
+### 2. Why the posts of the timer did not arrive, and what is done now (`reddit_service.py`)
+
+What your log shows: three posts, one after the other, `Timed out calling sendRichMessage of the Bot API`. **In zip 30 a Telegram
+timeout counted as a failure and also marked the post as seen** (so that a post that Telegram may have sent is not sent twice). So
+each of the three posts was lost for good, the next run took the next post, and it timed out the same way: no post of the timer
+arrived. Why the Bot API timed out from your host I cannot tell from here. Over MTProto that way is not used any more, and the
+policy is changed so that one timeout does not lose a post:
+
+- The ladder for a post: the rich message (the whole description, then 8000 characters of it, then 3000, if Telegram refuses the
+  longer one; the files that were uploaded are used again) -> if Telegram refuses it, the post as the bot sent it before the rich
+  messages (media with a caption, or text; **a post with a spoiler is never sent with its media that way**) -> if that is refused too,
+  the post is marked as seen, so it is not tried on every run.
+- Telegram not answering: the post is **not** marked as seen. It is tried again in the next run, and given up after
+  `MAX_TIMEOUTS_PER_POST = 2` timeouts. The price is that a post that Telegram got but did not answer for could be sent twice;
+  I chose that over losing the posts of the timer.
+- `MAX_TELEGRAM_FAILURES_PER_RUN = 2`: after two failures in a run (Telegram or Reddit not answering, counted together, as before) the
+  run stops. A flood wait stops it at once. A Forbidden (the bot cannot write in the group) is raised, as before.
+
+### 3. "Show Description" and the 32,768 characters (`reddit_markdown_utils.py`, `reddit_post_utils.py`, `rich_message_utils.py`)
+
+- A message can have 32,768 characters and the description gets what the rest of the message leaves of them (title, page address,
+  #Reddit, the button and a reserve of 500 take some). `REDDIT_POST_MAX_DESCRIPTION_LENGTH` is 32768 now (it was 3000); a smaller
+  number cuts the descriptions shorter. A description that does not fit keeps what comes first, the block that does not fit is cut at the end of
+  a word, what comes after it is left out, and a "…" says that it was cut.
+  I could not send to Telegram from here, so I do not know whether it takes every message of that size: that is what the versions
+  of 8000 and 3000 characters are for.
+- The description is no longer one text with Telegram's formatting: it is **blocks**, so that it looks like on Reddit: paragraphs
+  with bold, italic, bold italic (`***x***`), strikethrough, spoiler (`>!...!<`), superscript, inline code and links (also `u/name`
+  and `r/name`); headings; bullet and numbered lists, with lists inside lists; quotes, with quotes inside quotes; blocks of code with
+  their language; tables (more than 12 columns or 60 rows are shown as code, as they are written); dividers. Lists and quotes
+  deeper than 3 are shown at the third level, and only the first 50,000 characters of a text are read.
+- What the Reddit post hides with `>!...!<` is hidden with Telegram's spoiler inside the block, and a post that is a spoiler hides it all.
+- **Bugs that the tests found in the converter and that are fixed:** `***bold italic***` was not understood; thousands of `>` in a row
+  (a quote of a quote of a quote...) made Python raise a RecursionError; a spoiler inside `^(...)` leaked out of it; `>!` inside a
+  code span or escaped (`\>!`) was taken as a spoiler; a spoiler inside a spoiler in a post that is all hidden leaked.
+- **A guard:** if the converter raises an error with any text, the log says `Could not format the description of reddit post <url>`
+  and the description is sent as plain paragraphs (under the spoiler if the post has one), so a strange text does not stop the post.
+
+The colour of the button (`REDDIT_POST_BUTTON_STYLES`, `primary|danger|success`): every post has the next colour of the setting, by
+the number of posts that were remembered (so it goes on after a restart), and never the colour of the post before. A single colour
+in the setting makes all of them that colour; a setting with none of the three colours is logged as an ERROR and all three are used.
+
+### 4. cryptg, uvloop and FastTelethon (`speedups.py`, `fast_telethon.py`, `runtime.py`, `main.py`, `Environment.py`)
+
+- **cryptg:** in `requirements.txt` (`cryptg>=0.5`). Telethon uses it by itself when it is installed: the encryption of everything that
+  the bot sends and receives is then done in compiled code, not in Python.
+- **uvloop:** in `requirements.txt` (not for Windows). `main.py` runs the bot with it (`speedups.run`); `ENABLE_UVLOOP=False` goes
+  back to the loop of Python. How much faster the messages are I could not measure.
+- At startup the log says what the bot runs with, and what is missing: `Event loop: uvloop 0.23.0`, `Encryption: cryptg 0.6.1`,
+  `Uploads: FastTelethon, with up to 20 connections`. Without cryptg it says `Encryption: libssl` or `pyaes` as a WARNING
+  (`pyaes` is Python code, and slow).
+- **FastTelethon** is the upload of the gist of painor, written again for this bot, in `fast_telethon.py` (the client class of the
+  bot is now a `FastTelegramClient`, so **every** upload of the bot goes through it: the posters, the pictures of the games, the pictures and
+  videos of the Reddit posts):
+  - The parts are of 512 KB, the biggest that Telegram takes. A file of up to 5 MiB (a poster is around 250 KB) is **one request through
+    the connection of the bot**, with no new connection. A bigger file gets one new connection for each 5 MiB, up to
+    `FAST_UPLOAD_MAX_CONNECTIONS` (20, as in the gist), and the parts go through all of them at the same time.
+  - The new connections are only a help: one that cannot connect, fails or goes silent does not fail the upload (the part goes through
+    another connection, the bot's own the last, and an error is the same one that Telethon would give). A flood wait is passed on as
+    it is. After 3 uploads in a row in which the new connections did nothing they are left out for 10 minutes. A cancelled upload closes
+    its connections.
+  - `ENABLE_FAST_UPLOAD=False` uploads the way Telethon does. The download half of the gist is not used: the files that the bot downloads
+    are small (a profile photo is one request, see 5).
+
+### 5. /status: where the time went (`bounty_poster_service.py`, `screen_status.py`, `user_service.py`, `profile_photo_cache.py`, `_types.py`)
+
+I could not time /status on your server. What I found by reading the code and what is changed:
+
+- **The poster decided what it looked like in the thread that draws it**: four database queries (capture condition, effects, stamp) on
+  a connection of its own that nothing keeps alive between two posters, so the first /status after a quiet while paid for a new
+  connection, or for the failure of the one that the database had closed. Now `get_poster_style` decides it on the thread of the update,
+  which has the connection, and the drawing thread makes no query (`PosterStyle`).
+- **The profile photo** was asked for as a list of the photos of the user and then downloaded in small parts, one after the other,
+  for every poster. Now, when Telegram's user says which photo it has (`TelegramUser.profile_photo_id`), the photo is downloaded in
+  **one request** without asking for the list, and kept on disk (`PROFILE_PHOTO_CACHE_SIZE`, 200 photos; a new photo is a new id, so it
+  is downloaded again). The second poster of a user makes no request. If the direct download fails, or the user does not say it, the photo is
+  asked for the way it always was.
+- **The upload** of the poster is one request (section 4).
+- **A line in the log says where the time went** (the numbers here are only an example): `Bounty poster of user <id> drawn in 2.31s:
+  style 0.01s, profile photo 0.84s, drawing 1.46s` and `Bounty poster of user <id> sent in 3.02s: poster 2.31s, upload and send
+  0.71s (243 KB)`. They are INFO when the poster took 1.5 s or more, DEBUG otherwise. **If /status is still slow, send me those two
+  lines of a slow one.**
+
+### 6. Poster names (`bounty_poster_service.py`)
+
+- **ツ and the other East Asian characters** (kana, Chinese characters, Hangul, Bopomofo...) cannot be printed on the poster, and
+  unidecode only gives the sound they have in Japanese, Chinese or Korean ("ツ" became "tsu"). They are now **left out**, like the
+  symbols are. Only when a user's two names have nothing else to show ("田中", "ルフィ") are they spelled out, so that the poster is not
+  an "Unknown" pirate. The decision is for the two names together ("ツ" as a first name and "Luffy" as a last one is a Luffy).
+- **"ғ" and "Ғ"** (the Cyrillic letter that the small-capital fonts use for F) read as **F**: "ʟᴜғғʏ" is LUFFY (it was "LUY").
+- More letters of the fancy text generators read as the letters they are: the Canadian Syllabics ones ("ᗩᗷᑕᗪᗴᖴᘜᕼ..."), the squared,
+  circled and superscript ones (by their Unicode name), and the "ǫ" that stands in for the small capital Q, only inside a run of letters
+  that has small capitals of its own. Names in other scripts are still transliterated as they were.
+- Tell me if you want other scripts (Arabic, Hebrew, Thai, Devanagari...) treated like ツ, or the pure East Asian names left out as well.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/tg_compat/rich.py` (new) | Blocks -> Telethon TL, upload and sending of a rich message, the Telethon version check |
+| `src/tg_compat/fast_telethon.py` (new) | FastTelethon: the upload of the gist, with the fallbacks |
+| `src/tg_compat/speedups.py` (new) | uvloop (`run`) and the startup line about the loop, cryptg and the uploads |
+| `src/utils/profile_photo_cache.py` (new) | The profile photos kept on disk |
+| `src/tg_compat/runtime.py`, `_bot.py`, `_types.py` | FastTelegramClient in use; sending of rich messages; the photo id and the direct download of a profile photo |
+| `main.py`, `resources/Environment.py`, `requirements.txt` | uvloop, the new settings, Telethon 1.45+, cryptg, uvloop |
+| `src/service/reddit_service.py` | The ladder, the timeouts, the colour of the button, the description limit |
+| `src/utils/reddit_post_utils.py`, `reddit_markdown_utils.py`, `rich_message_utils.py`, `reddit_media_utils.py` | The layout, the converter, the blocks and the 32,768 limit, `probe_video` |
+| `src/service/bounty_poster_service.py`, `src/chat/common/screens/screen_status.py`, `src/service/user_service.py` | Poster names, the style decided on the thread of the update, the timing lines, the photo from the cache |
+
+New settings (all optional): `ENABLE_FAST_UPLOAD` (True), `FAST_UPLOAD_MAX_CONNECTIONS` (20), `ENABLE_UVLOOP` (True),
+`PROFILE_PHOTO_CACHE_SIZE` (200), `REDDIT_POST_BUTTON_STYLES` (`primary|danger|success`). Changed default:
+`REDDIT_POST_MAX_DESCRIPTION_LENGTH` 3000 -> 32768. Removed: `TELEGRAM_BOT_API_URL`.
+
+**Deploy:** `pip install -r requirements.txt` (Telethon 1.45+, cryptg, uvloop). For `python:3.11-slim` of the Dockerfile pip has ready-made wheels of
+cryptg and uvloop (checked for x86_64 and aarch64), so nothing has to be compiled.
+
+### Tested
+
+Everything runs with the code of the project; only Telegram, Reddit and the clock are fake. Tests are not in the zip.
+
+- Reddit post: the layout and the limits (177 checks), the sending ladder with a fake Telegram that fails in every way (165), the
+  conversion to Telethon's TL objects and the sending (199: the blocks are checked against the shapes of the specification, and the TL objects
+  are serialized and read back with Telethon's own code), the converter (196, and a fuzz test with fixed seeds), the posts from a link (102), the
+  media (148, with real ffmpeg).
+- /status: the poster names (171), the profile photo and its cache (79), the poster on the real code with only Telegram fake (48).
+- FastTelethon and the speed-ups: 52 + 151 with a fake Telegram, and 68 + 68 (asyncio and uvloop) against Telethon's **real**
+  `MTProtoSender` and a fake Telegram that speaks real encrypted MTProto packets, in memory.
+- Older suites (rounds 8 to 11, group settings, bot rights, Pirate King, smoke test): all pass. **2388 checks in the last full run, 0 failed.**
+- The suites that touch Telethon (rich 199, service 165, links 102, photo 79, speed-ups 52, FastTelethon 151, loopback 68 + 68) were run again with
+  **Telethon 1.46.0** in front of 1.45.0: all pass.
+- **Mutation checks:** I broke the code on purpose (in a copy) in 128 places and the tests must fail each time: service 25, pure 13, rich 28,
+  converter 39, links 23. All were caught. (Two of the first mutations were not: one changed nothing in the behaviour, and one
+  showed a missing test; both are dealt with.)
+- The 191 screens of the crawl, before and after: the same texts, buttons, colours and errors (the same 2 screens fail in both, because of the
+  data of the test), except one line of a screen that says "0 seconds" or "1 second" by the time of the run.
+- black: it reports nothing in the new code (the only hunks it reports are ones that zip 30 already had); pyflakes: nothing new; the files
+  compile with Python 3.11, 3.12 and 3.13.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram.** That the rich message in the form of Telethon's TL objects is accepted (with the block that closes, the
+  slideshow, the spoilers, the coloured button, and a message of 32,768 characters), and how it looks, is not checked. The two shorter versions and the old
+  form are for what Telegram refuses; the log says which one was used (`Telegram did not take the rich message ...`).
+- **FastTelethon with Telegram's real data centres** (the connections that Telegram takes for a bot, and its flood waits for 20 of them). If you see
+  flood waits in the log on big uploads, put `FAST_UPLOAD_MAX_CONNECTIONS` lower. A poster or a picture never opens a new connection.
+- **How fast /status is on your host**, and what uvloop and cryptg add: not measured. Send the two timing lines if it is still slow.
+- **Reddit:** there is no network from here, so the posts, the galleries, the videos with sound and subtitles, and the spoilers were tested with fake
+  Reddit data (and real ffmpeg for the videos).
+- The Render build itself: the wheels of cryptg and uvloop for Python 3.11 exist, but the Dockerfile was not built.
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order
@@ -3905,12 +4122,10 @@ of how likely they are to matter in practice:
 - **Chat admin/membership checks** (`is_chat_admin`, `user_is_chat_member`)
   use Telethon's `get_permissions()`. This is Telethon's documented,
   standard way to do this, but wasn't testable against a live chat here.
-- **Rich messages (the Reddit posts) use the HTTP Bot API.** Telethon (MTProto) cannot send them, so
-  `rich_message_utils.py` calls `sendRichMessage` with `requests` and the `BOT_TOKEN`. The host of the bot needs HTTPS
-  access to `api.telegram.org` (or to the `TELEGRAM_BOT_API_URL` you set, a Bot API 10.3 or newer). If the host reaches
-  Telegram over MTProto but not over HTTPS, no Reddit post is sent and the log shows WARNINGs "Could not reach the Bot
-  API (sendRichMessage)". Telegram *refusing* a message is another case: that falls back to the old form (Round 12,
-  section 5).
+- **Rich messages (the Reddit posts) are sent over MTProto with Telethon 1.45 or newer** (Round 13). With an older Telethon the
+  rich message fails at once and the posts are sent the old way (media with a caption, or text). None of this was sent to the real
+  Telegram from here: if the log shows `Telegram did not take the rich message of reddit post ...`, send me that line (the post
+  itself is still sent, in a shorter version or the old form).
 
 None of these affect the core game loop (sending/editing messages and
 keyboards, callback queries, commands, group admin actions, scheduled jobs) -

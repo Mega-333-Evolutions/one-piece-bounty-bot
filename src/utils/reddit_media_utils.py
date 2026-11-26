@@ -48,11 +48,10 @@ from src.utils.image_fetch import (
     fetch_to_file,
     get_browser_headers,
 )
-from src.utils.rich_message_utils import BOT_API_UPLOAD_LIMIT_BYTES
 
-# What of the limit of the upload is left free, for what is not the video (the rest of the message)
-UPLOAD_MARGIN_BYTES = 2 * 1024 * 1024
-MAX_VIDEO_BYTES = BOT_API_UPLOAD_LIMIT_BYTES - UPLOAD_MARGIN_BYTES
+# The most that a video (or a GIF) may have, in bytes. Telegram takes a lot more from a bot (2 GB),
+# but a bigger file takes too long to get, put together and upload from a small host
+MAX_VIDEO_BYTES = 48 * 1024 * 1024
 
 # How long ffmpeg may take to put a video together
 FFMPEG_TIMEOUT_SECONDS = 300
@@ -64,6 +63,8 @@ DOWNLOAD_TIMEOUT_SECONDS = 60
 # the height. A photo that has more is made smaller, in the way that loses the least
 MAX_PHOTO_BYTES = 9 * 1024 * 1024
 MAX_PHOTO_SIDES_SUM = 9800
+# The formats of a picture that are sent as they are (MPO is the JPEG of some phones)
+PHOTO_FORMATS = ("JPEG", "MPO", "PNG")
 # (how much smaller than the picture, quality of the JPEG), from the one that loses the least
 PHOTO_SHRINK_STEPS = ((1.0, 88), (1.0, 75), (0.8, 75), (0.6, 70), (0.45, 65), (0.3, 60))
 
@@ -468,6 +469,66 @@ def _get_size(path: str) -> int:
     return os.path.getsize(path)
 
 
+@dataclass
+class VideoInfo:
+    """What is known of a video or a GIF that is a file (None for what is not)"""
+
+    width: int | None = None
+    height: int | None = None
+    duration: int | None = None
+
+
+# How long ffmpeg may take to say what a file is
+PROBE_TIMEOUT_SECONDS = 30
+
+_DURATION_REGEX = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+# The line of the picture of the file: "Stream #0:0: Video: h264 (High), yuv420p, 1280x720 [SAR..."
+# (the size is the first thing that is two numbers with an x between them, whole: the code of the
+# format that comes before it is 0x31637661, and 0 is only one digit)
+_VIDEO_STREAM_REGEX = re.compile(r"Stream #\d+:\d+.*?: Video: .*?\b(\d{2,5})x(\d{2,5})\b")
+
+
+def probe_video(path: str) -> VideoInfo:
+    """
+    Get the size and the duration of a video or a GIF. Telegram needs them to show it, and with
+    MTProto the sender has to say them (the Bot API finds them out by itself). ffmpeg says them
+    (the installs of it don't all have ffprobe). It blocks, so it has to run in a thread
+    :param path: The file
+    :return: What ffmpeg says of the file, nothing of what it doesn't (it is not installed, or
+    can't read the file)
+    """
+
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        return VideoInfo()
+
+    try:
+        # With no output file ffmpeg says what the input is, and fails: that is how it is asked
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-i", path],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PROBE_TIMEOUT_SECONDS,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return VideoInfo()
+
+    info = VideoInfo()
+    stream = _VIDEO_STREAM_REGEX.search(result.stderr)
+    if stream:
+        info.width, info.height = int(stream.group(1)), int(stream.group(2))
+
+    duration = _DURATION_REGEX.search(result.stderr)
+    if duration:
+        hours, minutes, seconds = duration.groups()
+        info.duration = round(int(hours) * 3600 + int(minutes) * 60 + float(seconds))
+
+    return info
+
+
 # -------------------------------------------------------------------------------------------------
 # The ways to get the video
 # -------------------------------------------------------------------------------------------------
@@ -797,7 +858,8 @@ def _get_extension(url: str, default: str, allowed: tuple[str, ...]) -> str:
 
 def _fit_photo(path: str) -> str:
     """
-    Make a photo what Telegram takes: of no more than 10 MB, and not too tall or wide
+    Make a photo what Telegram takes: a JPEG or a PNG (a WebP, which the hosts of reddit send as
+    well, is not a photo for it), of no more than 10 MB, and not too tall or wide
     :param path: The file of the photo
     :return: The same file if it already is, or the one of a JPEG that is (the first is removed
     then)
@@ -807,7 +869,11 @@ def _fit_photo(path: str) -> str:
     try:
         with Image.open(path) as image:
             width, height = image.size
-            if _get_size(path) <= MAX_PHOTO_BYTES and width + height <= MAX_PHOTO_SIDES_SUM:
+            if (
+                image.format in PHOTO_FORMATS
+                and _get_size(path) <= MAX_PHOTO_BYTES
+                and width + height <= MAX_PHOTO_SIDES_SUM
+            ):
                 return path
 
             # A JPEG has no transparency: what there is of it is put on white
@@ -887,12 +953,68 @@ def download_photo(url: str) -> str:
         raise
 
 
+def _convert_gif_to_video(path: str) -> str:
+    """
+    Make a GIF a video without sound, which is what Telegram plays on a loop as an animation (a
+    GIF is a heavy way of saying the same, and the rich messages show videos). ffmpeg is what does
+    it, and the GIF stays as it is if it can't
+    :param path: The file of the GIF
+    :return: The file of the video (the GIF is removed then), or the same file if it could not be
+    made one
+    """
+
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        return path
+
+    output_path = generate_temp_file_path(".mp4")
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        path,
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        # (the sides of a video of this kind have to be even)
+        "-vf",
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-movflags",
+        "+faststart",
+        output_path,
+    ]
+
+    try:
+        run_ffmpeg(command)
+        if _get_size(output_path) == 0:
+            raise RedditMediaError("ffmpeg made an empty video")
+    except (RedditMediaError, OSError) as e:
+        _remove_quietly(output_path)
+        logging.warning(f"Reddit GIF is sent as it is, ffmpeg could not make a video of it ({e})")
+        return path
+
+    _remove_quietly(path)
+    return output_path
+
+
 def download_animation(url: str, max_bytes: int = MAX_VIDEO_BYTES) -> str:
     """
-    Download a GIF as a file. It blocks while it downloads, so it has to run in a thread
+    Download a GIF as a file, a video without sound if ffmpeg can make one of it. It blocks while
+    it downloads, so it has to run in a thread
     :param url: The address of the GIF
     :param max_bytes: The most bytes that it may have
-    :return: The path of the file. It is a temporary file, which whoever asks for it removes
+    :return: The path of the file (.mp4 if it was made a video, .gif if not). It is a temporary
+    file, which whoever asks for it removes
     :raises RedditMediaUnavailableError: If the GIF is gone, or too big for Telegram
     :raises urllib.error.URLError: If the GIF can't be got right now
     """
@@ -904,4 +1026,6 @@ def download_animation(url: str, max_bytes: int = MAX_VIDEO_BYTES) -> str:
         _remove_quietly(path)
         raise RedditMediaUnavailableError("the GIF is too big for Telegram")
 
+    if path.endswith(".gif"):
+        return _convert_gif_to_video(path)
     return path

@@ -5,13 +5,15 @@ all of it can be tried with the data that reddit gives (see reddit_service.py fo
 when).
 
 The message is, from the top: the title (H1, in bold, with no link), the media (several of them are
-a slideshow that is swiped), the description in a quote whose author is the subreddit of the post
-(linked to it), #Reddit and a button that opens the post.
+a slideshow that is swiped), the description in a block that is closed until "Show Description" is
+tapped (as long as the message can have: 32,768 characters), #Reddit and a button that opens the
+post, whose colour is not the same in every post.
 """
 
 from __future__ import annotations
 
 import html
+import logging
 import re
 import urllib.parse
 from collections.abc import Callable, Iterable
@@ -19,18 +21,26 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import constants as c
-from src.utils.reddit_markdown_utils import reddit_markdown_to_paragraphs
+from src.utils.reddit_markdown_utils import (
+    MAX_SOURCE_LENGTH,
+    clean_reddit_text,
+    get_link_text,
+    reddit_markdown_to_blocks,
+)
 from src.utils.reddit_media_utils import RedditVideoSource
 from src.utils.rich_message_utils import (
+    MESSAGE_CHARACTER_LIMIT,
     RichText,
     animation_block,
     bold,
     buttons_block,
+    details_block,
+    get_blocks_length,
     heading_block,
+    limit_blocks,
     link,
     paragraph_block,
     photo_block,
-    quote_block,
     slideshow_block,
     spoiler,
     video_block,
@@ -41,7 +51,9 @@ PHOTO = "photo"
 ANIMATION = "animation"
 VIDEO = "video"
 
-BUTTON_TEXT = "Reddit post link"
+BUTTON_TEXT = "Reddit Post Link"
+# What is always shown of the description, which is closed until it is tapped
+DESCRIPTION_SUMMARY = "Show Description"
 HASHTAG_TEXT = "#Reddit"
 
 # What the author of a post is called when the user is gone
@@ -67,10 +79,13 @@ GALLERY_MIME_EXTENSIONS = {
 # The hosts that are reddit itself, whose links are not the page that a link post shares
 REDDIT_HOSTS = ("reddit.com", "redd.it")
 
-MAX_LINK_TEXT_LENGTH = 60
-# The most the text of the description is let to be, whatever the setting says: all of the message
-# (32,768 characters) has to have room for the rest of it
-MAX_DESCRIPTION_LENGTH_LIMIT = 20000
+# The characters of a message (32,768) that the description does not use, for what the title, the
+# captions and the rest take, and for how Telegram counts (it doesn't say that it counts only what
+# can be read)
+MESSAGE_CHARACTER_RESERVE = 500
+# The sizes of the description that are tried, one after the other, if Telegram does not take the
+# message with all of it
+RETRY_DESCRIPTION_LENGTHS = (8000, 3000)
 
 # The most links to posts of a message that are looked at: someone who sends more is not asking for
 # the posts one by one, and each of them is a download
@@ -130,7 +145,8 @@ class RedditPost:
 
 @dataclass
 class RichMedia:
-    """A media that goes in the message, and how the message has it (an address, or an upload)"""
+    """A media that goes in the message, and how the message refers to its file (the reference of
+    an upload, see get_attach_reference)"""
 
     kind: str
     reference: str
@@ -585,73 +601,51 @@ def _get_media_block(item: RichMedia, has_spoiler: bool) -> dict:
     return photo_block(item.reference, has_spoiler, caption)
 
 
-def _get_link_text(url: str) -> str:
+def get_description_blocks(post: RedditPost, max_length: int) -> list[dict]:
     """
-    Get how an address is shown as the text of its own link
-    :param url: The address
-    :return: The address without what makes it long (the protocol, www), cut if it is still long
-    """
-
-    text = re.sub(r"^https?://(www\.)?", "", url).rstrip("/")
-    if len(text) > MAX_LINK_TEXT_LENGTH:
-        text = text[: MAX_LINK_TEXT_LENGTH - 1] + "…"
-    return text
-
-
-def get_subreddit_link(post: RedditPost) -> RichText:
-    """
-    Get the subreddit that a post is in, linked to it
+    Get the blocks with the description of a post, as it is formatted in reddit (lists, quotes,
+    code, tables...). What the post hides behind a spoiler is hidden behind the one of Telegram
     :param post: The post
-    :return: r/<name>, with the link of the subreddit in it
+    :param max_length: The most characters of it that are sent. What is more is cut
+    :return: The blocks, none if the post has no description
     """
 
-    return link(
-        f"r/{post.subreddit_name}",
-        c.REDDIT_SUBREDDIT_URL_PREFIX + urllib.parse.quote(post.subreddit_name, safe=""),
-    )
+    try:
+        blocks = reddit_markdown_to_blocks(post.text, hide_everything=post.is_spoiler)
+        return limit_blocks(blocks, max_length)
+    except Exception:  # Whatever a person wrote, the post is sent
+        logging.exception(f"Could not format the description of reddit post {post.url}")
+        return limit_blocks(_get_plain_description_blocks(post), max_length)
 
 
-def get_quote_block(post: RedditPost, max_description_length: int | None) -> dict | None:
+def _get_plain_description_blocks(post: RedditPost) -> list[dict]:
     """
-    Get the quote with the description of a post, which has the subreddit that it is in as its
-    author (linked to it). What the post hides behind a spoiler is hidden behind the one of
-    Telegram
+    Get the description of a post as paragraphs with no formatting, for when it can't be formatted
     :param post: The post
-    :param max_description_length: The most characters of the description that are sent
-    :return: The block, None if the post has nothing to quote (Telegram doesn't say that a quote
-    with nothing in it is taken)
+    :return: The blocks, none if the post has no description
     """
 
-    if max_description_length is not None:
-        max_description_length = max(1, min(max_description_length, MAX_DESCRIPTION_LENGTH_LIMIT))
+    text = clean_reddit_text(post.text)[:MAX_SOURCE_LENGTH]
+    parts = [part.strip() for part in text.split("\n\n")]
 
-    blocks = [
-        paragraph_block(paragraph)
-        for paragraph in reddit_markdown_to_paragraphs(
-            post.text, hide_everything=post.is_spoiler, max_length=max_description_length
-        )
-    ]
-
-    # A post that shares a page has no description: the page is what it has to say
-    if post.external_url:
-        page = link(_get_link_text(post.external_url), post.external_url)
-        blocks.append(paragraph_block(spoiler(page) if post.is_spoiler else page))
-
-    if not blocks:
-        return None
-
-    return quote_block(blocks, get_subreddit_link(post))
+    return [paragraph_block(spoiler(part) if post.is_spoiler else part) for part in parts if part]
 
 
 def build_rich_blocks(
-    post: RedditPost, media: list[RichMedia], max_description_length: int | None = None
+    post: RedditPost,
+    media: list[RichMedia],
+    max_description_length: int | None = None,
+    button_style: str | None = None,
 ) -> list[dict]:
     """
     Build the blocks of the rich message of a post
     :param post: The post
     :param media: The media that goes in the message, which can be fewer than the ones of the post
     (the ones that couldn't be got are not in it), or none: a post without media is sent without it
-    :param max_description_length: The most characters of the description that are sent
+    :param max_description_length: The most characters of the description that are sent. The
+    description is let to have what the rest of the message leaves of its 32,768 characters,
+    whatever this says
+    :param button_style: The colour of the button (one of BUTTON_STYLES), None for Telegram's own
     :return: The blocks, in the order of the message
     """
 
@@ -663,11 +657,58 @@ def build_rich_blocks(
     elif media_blocks:
         blocks.append(slideshow_block(media_blocks))
 
-    # A post without a description has no quote: the subreddit, which is the author of the quote
-    # when there is one, is in a line of its own
-    quote = get_quote_block(post, max_description_length)
-    blocks.append(quote if quote is not None else paragraph_block(get_subreddit_link(post)))
-    blocks.append(paragraph_block(HASHTAG_TEXT))
-    blocks.append(buttons_block([(BUTTON_TEXT, post.url)], "center"))
+    # A post that shares a page has no description: the page is what it has to say. It is not in
+    # the block that closes, where it would be hidden
+    if post.external_url:
+        page = link(get_link_text(post.external_url), post.external_url)
+        blocks.append(paragraph_block(spoiler(page) if post.is_spoiler else page))
 
-    return blocks
+    footer = [
+        paragraph_block(HASHTAG_TEXT),
+        buttons_block([(BUTTON_TEXT, post.url)], "center", button_style),
+    ]
+
+    room = (
+        MESSAGE_CHARACTER_LIMIT
+        - MESSAGE_CHARACTER_RESERVE
+        - get_blocks_length(blocks)
+        - get_blocks_length(footer)
+        - len(DESCRIPTION_SUMMARY)
+    )
+    if max_description_length is not None:
+        room = min(room, max_description_length)
+
+    # A post without a description has no block for it (it would have nothing to show)
+    if description := get_description_blocks(post, max(room, 0)):
+        blocks.append(details_block(DESCRIPTION_SUMMARY, description))
+
+    return blocks + footer
+
+
+def build_rich_blocks_versions(
+    post: RedditPost,
+    media: list[RichMedia],
+    max_description_length: int | None = None,
+    button_style: str | None = None,
+) -> list[list[dict]]:
+    """
+    Build the rich message of a post, and shorter versions of it for Telegram to take if it
+    doesn't take the one with all of the description (what a message can have is what Telegram
+    says, and the bot can't try it before it sends)
+    :param post: The post
+    :param media: The media that goes in the message
+    :param max_description_length: The most characters of the description that are sent
+    :param button_style: The colour of the button
+    :return: The versions, the longest first. There is only one if the description is short
+    """
+
+    versions = [build_rich_blocks(post, media, max_description_length, button_style)]
+
+    details = next((block for block in versions[0] if block["type"] == "details"), None)
+    description_length = get_blocks_length(details["blocks"]) if details else 0
+
+    for length in RETRY_DESCRIPTION_LENGTHS:
+        if length < description_length:
+            versions.append(build_rich_blocks(post, media, length, button_style))
+
+    return versions

@@ -12,9 +12,10 @@ import logging
 import signal
 import traceback
 
-from telethon import TelegramClient, events
+from telethon import events
 
 from ._bot import Bot
+from .fast_telethon import DEFAULT_MAX_CONNECTIONS, FastTelegramClient
 from ._message import Message, CallbackQuery, InlineQuery, Update
 from ._types import TelegramUser
 from ._jobqueue import JobQueue
@@ -123,14 +124,20 @@ class Application:
         timezone=None,
         connect_timeout: int = 20,
         connection_retries: int = 5,
+        fast_upload: bool = True,
+        fast_upload_max_connections: int = DEFAULT_MAX_CONNECTIONS,
     ):
         self._bot_token = bot_token
-        self._client = TelegramClient(
+        # Telethon's client, with the upload of FastTelethon (see fast_telethon.py): the parts of
+        # a big file go to Telegram through several connections at the same time
+        self._client = FastTelegramClient(
             session,
             api_id,
             api_hash,
             timeout=connect_timeout,
             connection_retries=connection_retries,
+            fast_upload=fast_upload,
+            fast_upload_max_connections=fast_upload_max_connections,
             # We do our own RetryAfter-based retry/backoff (matching the
             # original code's explicit `except RetryAfter` handling in e.g.
             # group_service.py's pin-retry logic and broadcast_service.py),

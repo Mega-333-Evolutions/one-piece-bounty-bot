@@ -9,15 +9,19 @@ none of them has a post that is new, r/OnePiecePowerScaling and r/onepiecetheori
 order, REDDIT_FALLBACK_SUBREDDITS), so that there is a post at the time of the timer.
 
 A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the
-media, the description in a quote, #Reddit and a button with the link of the post. It goes through
-the Bot API, which is the only one that sends them, and it is tried in these ways, until one of
-them works:
-1. With the pictures and GIFs by address: Telegram gets them from reddit by itself
-2. With every media uploaded: the pictures are downloaded here, made smaller if they are too big
-3. As the bot has always sent the posts, with one media and a caption, if the Bot API doesn't take
-   a rich message (it is logged as an error, to know that it happened)
-The videos are never sent by address: the file of the post has no sound, so they are put together
-here with their sound and subtitles (reddit_media_utils.py) and uploaded.
+media, the description in a block that opens with "Show Description" (as long as the message can
+have it: 32,768 characters), #Reddit and a button with the link of the post, whose colour is not
+the same in every post (REDDIT_POST_BUTTON_STYLES). It goes through
+Telethon (MTProto) like every other message of the bot, with context.bot.send_rich_message, and
+with all of its media uploaded from files: the pictures and the GIFs are downloaded here (a picture
+is made smaller if it is too big), and the videos are put together here with their sound and
+subtitles (reddit_media_utils.py), because the file that the post has for the video is the picture
+alone.
+
+If Telegram doesn't take the rich message (a block it doesn't know, a Telethon that is too old for
+them) the post is sent as the bot has always sent them, with one media and a caption, and it is
+logged as an error, to know that it happened: a post is not lost for that. The one that can't be
+sent because Telegram could not be reached is not remembered, so that it is sent in a next run.
 
 The same setting turns on the posts that people ask for: when someone sends the link of a post of
 one of the four subreddits in the main group, the bot gets that post from reddit and sends it, as a
@@ -36,10 +40,11 @@ import asyncprawcore.exceptions as reddit_errors
 from asyncpraw.exceptions import AsyncPRAWException, InvalidURL
 from asyncpraw.models import Subreddit
 from asyncprawcore.exceptions import AsyncPrawcoreException
-from peewee import IntegrityError
+from peewee import IntegrityError, fn
 from src.tg_compat import Update
 from src.tg_compat.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from src.tg_compat.ext import ContextTypes
+from src.tg_compat.rich import RichMessageFile, get_attach_reference
 
 import constants as c
 import resources.Environment as Env
@@ -60,6 +65,7 @@ from src.utils.reddit_media_utils import (
     download_animation,
     download_photo,
     prepare_reddit_video,
+    probe_video,
 )
 from src.utils.reddit_post_utils import (
     ANIMATION,
@@ -69,18 +75,24 @@ from src.utils.reddit_post_utils import (
     RedditPost,
     RedditPostLink,
     RichMedia,
-    build_rich_blocks,
+    build_rich_blocks_versions,
     extract_post,
     find_reddit_post_links,
     get_submission_subreddit_name,
 )
-from src.utils.rich_message_utils import RichMessageFile, get_attach_reference, send_rich_message
+from src.utils.rich_message_utils import BUTTON_STYLES, MESSAGE_CHARACTER_LIMIT
 
 # How many posts Telegram may fail to send (it answers with internal errors, or the connection to
 # it fails) in one run before the run gives up and waits for the next one. When Telegram is
 # having issues the next posts fail the same way, and every failure takes long: Telethon tries
 # the request several times, 2 seconds apart
 MAX_TELEGRAM_FAILURES_PER_RUN = 2
+
+# How many times Telegram may not answer while a post is sent before the post is given up on. The
+# first time it is tried again in the next run (it may have not got it, and then it is not sent
+# if it is not tried again), and then it is remembered as seen, so that a post that makes Telegram
+# fail is not what every run starts with
+MAX_TIMEOUTS_PER_POST = 2
 
 # How many of the hot posts of a subreddit are looked at
 HOT_POSTS_LIMIT = 10
@@ -89,8 +101,9 @@ HOT_POSTS_LIMIT = 10
 # hot. More than the hot posts of the four subreddits together
 REMEMBERED_POSTS = 200
 
-# What the description of a post is cut to if the setting of it is not a number
-DEFAULT_MAX_DESCRIPTION_LENGTH = 3000
+# What the description of a post is cut to if the setting of it is not a number: as long as a
+# message can have it (the rest of the message takes some, see reddit_post_utils.py)
+DEFAULT_MAX_DESCRIPTION_LENGTH = MESSAGE_CHARACTER_LIMIT
 
 # The posts that people ask for with a link are got a few at a time (each can be a video that is
 # downloaded and put together), and the ones that are asked for while all of them are busy wait
@@ -138,8 +151,8 @@ class _MediaPlan:
         self.height = self.item.height
 
     @property
-    def is_remote(self) -> bool:
-        """If Telegram has to get it from reddit (it is still sent by its address)"""
+    def needs_download(self) -> bool:
+        """If it is a picture or a GIF that is still to be downloaded (the videos are files)"""
         return not self.is_dropped and self.path is None
 
 
@@ -277,6 +290,57 @@ def _get_max_description_length() -> int:
         return DEFAULT_MAX_DESCRIPTION_LENGTH
 
 
+def _get_button_styles() -> list[str]:
+    """
+    Get the colours that the button of a post has, one after the other
+    :return: The colours of the setting that a button can have (primary, danger, success), or all
+    of them if the setting has none
+    """
+
+    styles = [style.strip().lower() for style in Env.REDDIT_POST_BUTTON_STYLES.get_list()]
+    valid_styles = [style for style in styles if style in BUTTON_STYLES]
+
+    if not valid_styles:
+        logging.error(
+            "REDDIT_POST_BUTTON_STYLES has no colour of "
+            + ", ".join(BUTTON_STYLES)
+            + ", using all of them"
+        )
+        return list(BUTTON_STYLES)
+
+    return valid_styles
+
+
+# The colour that the button of the last post had (only while the bot runs)
+_last_button_style: str | None = None
+
+
+def _get_button_style() -> str:
+    """
+    Get the colour of the button of the next post: not the one of the one before it, so that the
+    colour changes with each post. They go in the order of the setting, by the posts that were
+    remembered (which are not lost when the bot restarts), and the one that the last post had is
+    never repeated
+    :return: The colour
+    """
+
+    global _last_button_style
+
+    styles = _get_button_styles()
+    try:
+        number = RedditGroupPost.select(fn.MAX(RedditGroupPost.id)).scalar() or 0
+    except Exception as e:
+        logging.warning(f"Can't tell the posts that were sent, choosing a colour at random: {e}")
+        number = random.randrange(len(styles))
+
+    index = number % len(styles)
+    if len(styles) > 1 and styles[index] == _last_button_style:
+        index = (index + 1) % len(styles)
+
+    _last_button_style = styles[index]
+    return _last_button_style
+
+
 async def _send_post_of_subreddit(
     context: ContextTypes.DEFAULT_TYPE,
     connection: asyncpraw.Reddit,
@@ -383,10 +447,12 @@ async def _send_submission(
         _remember_post(short_link, None)
         return False
     except TimedOut as timed_out:
-        # Telegram got the post and didn't answer in time: it may have sent it, and sending it
-        # again would repeat it in the group. It is marked as seen
+        # Telegram didn't answer in time. The request that sends the message is made twice with the
+        # same id, which Telegram does not send twice, so what is left is Telegram or the network
+        # failing: the post is not lost for it, it is tried again in the next run (and is given up
+        # on if it keeps happening, so that it is not what every run starts with)
         _count_failure(state, short_link, "Telegram", timed_out)
-        _remember_post(short_link, None)
+        _count_timeout(short_link)
         return False
     except NetworkError as network_error:
         _count_failure(state, short_link, "Telegram", network_error)
@@ -408,8 +474,34 @@ async def _send_submission(
         _remember_post(short_link, None)
         return False
 
+    _timeouts.pop(short_link, None)
     _remember_post(short_link, message_id)
     return True
+
+
+# The posts that Telegram did not answer for, and how many times (only while the bot runs)
+_timeouts: dict[str, int] = {}
+
+
+def _count_timeout(short_link: str) -> None:
+    """
+    Count a time that Telegram didn't answer while a post was sent, and give up on the post (it is
+    remembered as seen) if it was MAX_TIMEOUTS_PER_POST
+    :param short_link: The link of the post
+    :return: None
+    """
+
+    if len(_timeouts) > REMEMBERED_POSTS:
+        _timeouts.clear()
+
+    _timeouts[short_link] = _timeouts.get(short_link, 0) + 1
+    if _timeouts[short_link] >= MAX_TIMEOUTS_PER_POST:
+        logging.warning(
+            f"Telegram did not answer {_timeouts[short_link]} times for reddit post {short_link},"
+            " giving up on it"
+        )
+        _timeouts.pop(short_link, None)
+        _remember_post(short_link, None)
 
 
 def _remember_post(short_link: str, message_id: int | None) -> None:
@@ -457,7 +549,7 @@ async def _send_post(
     context: ContextTypes.DEFAULT_TYPE, destination: _Destination, post: RedditPost
 ) -> int | None:
     """
-    Send a post, in the first of the ways (see the top of this file) that works
+    Send a post, as a rich message, or as the bot sent them before if Telegram doesn't take it
     :param context: Context of callback
     :param destination: Where to send the post
     :param post: The post
@@ -472,20 +564,11 @@ async def _send_post(
 
     try:
         await _prepare_videos(plans, temp_paths)
+        await _download_media(plans, temp_paths)
+        await _probe_media(plans)
 
-        # By address, if there is something that Telegram can get by itself
-        if any(plan.is_remote for plan in plans):
-            try:
-                return await _send_rich_message(destination, post, plans, upload_everything=False)
-            except BadRequest as e:
-                logging.warning(
-                    f"Telegram did not take reddit post {post.short_link} with its media by"
-                    f" address ({e}), sending it with the media uploaded"
-                )
-
-        await _download_remote_media(plans, temp_paths)
         try:
-            return await _send_rich_message(destination, post, plans, upload_everything=True)
+            return await _send_rich_message(context, destination, post, plans)
         except BadRequest as e:
             logging.error(
                 f"Telegram did not take the rich message of reddit post {post.short_link} ({e}),"
@@ -535,10 +618,10 @@ async def _prepare_videos(plans: list[_MediaPlan], temp_paths: list[str]) -> Non
         plan.duration = video.duration
 
 
-async def _download_remote_media(plans: list[_MediaPlan], temp_paths: list[str]) -> None:
+async def _download_media(plans: list[_MediaPlan], temp_paths: list[str]) -> None:
     """
-    Download the pictures and the GIFs that Telegram would get from reddit by itself, to upload
-    them. A picture is made smaller if it is too big. Downloaded in a thread, so that the bot
+    Download the pictures and the GIFs of a post, to upload them (a picture is made smaller if it
+    is too big, and a GIF is made a video if ffmpeg can). Downloaded in a thread, so that the bot
     doesn't stand still while reddit is slow
     :param plans: The media of the post
     :param temp_paths: The temporary files, to which the ones that are downloaded are added
@@ -547,7 +630,7 @@ async def _download_remote_media(plans: list[_MediaPlan], temp_paths: list[str])
     """
 
     for plan in plans:
-        if not plan.is_remote:
+        if not plan.needs_download:
             continue
 
         download = download_photo if plan.item.kind == PHOTO else download_animation
@@ -564,38 +647,57 @@ async def _download_remote_media(plans: list[_MediaPlan], temp_paths: list[str])
         plan.path = path
 
 
+async def _probe_media(plans: list[_MediaPlan]) -> None:
+    """
+    Read the size and the duration of the videos and the GIFs from their files. Telegram needs
+    them to show a video, and what reddit says of them is not always there (or the one of the file
+    that was made). In a thread, because ffmpeg is what says them
+    :param plans: The media of the post
+    :return: None
+    """
+
+    for plan in plans:
+        if plan.is_dropped or plan.path is None or plan.item.kind == PHOTO:
+            continue
+
+        info = await asyncio.to_thread(probe_video, plan.path)
+        plan.width = info.width or plan.width
+        plan.height = info.height or plan.height
+        plan.duration = info.duration or plan.duration
+
+
 async def _send_rich_message(
-    destination: _Destination, post: RedditPost, plans: list[_MediaPlan], upload_everything: bool
+    context: ContextTypes.DEFAULT_TYPE,
+    destination: _Destination,
+    post: RedditPost,
+    plans: list[_MediaPlan],
 ) -> int | None:
     """
     Send the rich message of a post
+    :param context: Context of callback
     :param destination: Where to send the post
     :param post: The post
     :param plans: The media of the post, the ones that couldn't be got are left out
-    :param upload_everything: If every media that has a file is uploaded, and not only the videos
-    (the ones that are not downloaded are sent by their address)
     :return: The id of the message that was sent, None if Telegram didn't say it
+    :raises BadRequest: If Telegram doesn't take the message
+    :raises TimedOut, NetworkError, RetryAfter, TelegramError: If Telegram fails
     """
 
     media: list[RichMedia] = []
     files: list[RichMessageFile] = []
 
     for index, plan in enumerate(plans):
-        if plan.is_dropped:
+        if plan.is_dropped or plan.path is None:
             continue
 
-        reference = plan.item.url
-        if plan.path is not None and (upload_everything or plan.item.video is not None):
-            name = f"media{index}"
-            reference = get_attach_reference(name)
-            files.append(
-                RichMessageFile(name, plan.path, name + os.path.splitext(plan.path)[1].lower())
-            )
-
+        name = f"media{index}"
+        files.append(
+            RichMessageFile(name, plan.path, name + os.path.splitext(plan.path)[1].lower())
+        )
         media.append(
             RichMedia(
                 kind=plan.item.kind,
-                reference=reference,
+                reference=get_attach_reference(name),
                 caption=plan.item.caption,
                 width=plan.width,
                 height=plan.height,
@@ -603,15 +705,24 @@ async def _send_rich_message(
             )
         )
 
-    blocks = build_rich_blocks(post, media, _get_max_description_length())
-    message = await send_rich_message(
+    # (the database is asked here, and not in the thread that builds the message)
+    max_description_length = _get_max_description_length()
+    button_style = _get_button_style()
+
+    # Reading a description that is long is work, which is not done where the bot stands still
+    versions = await asyncio.to_thread(
+        build_rich_blocks_versions, post, media, max_description_length, button_style
+    )
+
+    return await context.bot.send_rich_message(
         destination.chat_id,
-        blocks,
+        versions[0],
         files or None,
+        disable_notification=True,
         message_thread_id=destination.message_thread_id,
         reply_to_message_id=destination.reply_to_message_id,
+        retry_blocks=versions[1:] or None,
     )
-    return message.get("message_id")
 
 
 def _get_legacy_caption(post: RedditPost) -> str:

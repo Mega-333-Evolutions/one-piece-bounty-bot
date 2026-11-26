@@ -21,6 +21,7 @@ from src.model.enums.LeaderboardRank import PIRATE_KING
 from src.model.error.CustomException import AnonymousAdminException
 from src.service.leaderboard_service import get_current_leaderboard_rank
 from src.utils.download_utils import generate_temp_file_path
+from src.utils.profile_photo_cache import get_profile_photo_cache
 
 
 # Telegram limits how many profile photo lookups a bot may make in a short time, and answers the
@@ -66,6 +67,12 @@ async def get_user_profile_photo(
 
     telegram_user_id = getattr(telegram_user, "id", None)
 
+    # A photo that the bot has already is given at once, whatever Telegram is doing: it needs no
+    # request, so a flood wait doesn't concern it
+    cached_photo_path = _get_cached_profile_photo(telegram_user)
+    if cached_photo_path is not None:
+        return cached_photo_path
+
     for attempt in range(2):
         # A flood wait is on, started by the previous attempt or by another lookup running at the
         # same time: wait it out if it is short, otherwise do without the photo
@@ -99,9 +106,98 @@ async def get_user_profile_photo(
     return None
 
 
+def _get_cached_profile_photo(telegram_user: TelegramUser) -> str | None:
+    """
+    Gets the profile photo of a user from the cache of the bot, if it is there: the photo that the
+    user that Telegram sent says the user has, only when this was downloaded before
+    :param telegram_user: The Telegram user to get the photo of
+    :return: The path of a copy of the photo for the caller to use, None if it is not in the cache
+    """
+
+    photo_id = getattr(telegram_user, "profile_photo_id", None)
+    if not isinstance(photo_id, int) or isinstance(photo_id, bool):
+        return None
+
+    destination = generate_temp_file_path(c.TG_PROFILE_PHOTO_EXTENSION)
+    if not get_profile_photo_cache().copy_cached(telegram_user.id, photo_id, destination):
+        return None
+
+    logging.debug(f"Profile photo {photo_id} of user {telegram_user.id}: from the cache")
+    return destination
+
+
 async def _download_user_profile_photo(telegram_user: TelegramUser) -> str | None:
     """
-    Downloads the last profile photo that the user has set
+    Gets the last profile photo that the user has set. When the user that Telegram has sent
+    says which photo that is (the id of the photo is in it), the photo comes from the cache of the
+    bot if it was downloaded before (the poster of a player is asked for again and again), and
+    otherwise it's downloaded in the one request that its size takes, without asking Telegram for
+    the list of the photos of the user first. If that fails, or the user doesn't say it, it is the
+    way that it was always done (_download_listed_profile_photo)
+    :param telegram_user: The Telegram user to get the photo of
+    :return: The path of the photo (a file that is for the caller to use: it is a copy of the one
+    of the cache), None if the user has none
+    :raises TelegramError: If Telegram refuses the lookup or the download, RetryAfter included
+    """
+
+    photo_id = getattr(telegram_user, "profile_photo_id", None)
+    if isinstance(photo_id, int) and not isinstance(photo_id, bool):
+        try:
+            return await _download_known_profile_photo(telegram_user, photo_id)
+        except RetryAfter:
+            raise
+        except TelegramError as e:
+            logging.warning(
+                f"Could not download the profile photo {photo_id} of user {telegram_user.id}"
+                f" directly ({e}): asking Telegram for the list of the photos of the user"
+            )
+
+    return await _download_listed_profile_photo(telegram_user)
+
+
+async def _download_known_profile_photo(telegram_user: TelegramUser, photo_id: int) -> str | None:
+    """
+    Gets a profile photo of which the id is known: from the cache of the profile photos if it is
+    there, otherwise downloaded (and kept for the next poster)
+    :param telegram_user: The Telegram user to get the photo of
+    :param photo_id: The id of the photo, as the user that Telegram sent says it
+    :return: The path of the photo, None if there is none to download
+    :raises TelegramError: If Telegram refuses the download, RetryAfter included
+    """
+
+    async def download(path: str) -> str | None:
+        try:
+            return await telegram_user.download_profile_photo(path)
+        except TimedOut:
+            # One retry for a transient network hiccup - if it still fails, proceed without a
+            # photo rather than letting the whole command (e.g. the bounty poster) fail silently
+            try:
+                return await telegram_user.download_profile_photo(path)
+            except TimedOut as te:
+                logging.warning(f"Failed to download profile photo after retrying: {te}")
+                return None
+
+    started_at = time.perf_counter()
+    photo_path, from_cache = await get_profile_photo_cache().fetch_copy(
+        telegram_user.id,
+        photo_id,
+        generate_temp_file_path(c.TG_PROFILE_PHOTO_EXTENSION),
+        download,
+    )
+    logging.debug(
+        f"Profile photo {photo_id} of user {telegram_user.id}:"
+        f" {'from the cache' if from_cache else 'downloaded'} in"
+        f" {time.perf_counter() - started_at:.2f}s{'' if photo_path else ' (no photo)'}"
+    )
+
+    return photo_path
+
+
+async def _download_listed_profile_photo(telegram_user: TelegramUser) -> str | None:
+    """
+    Downloads the last profile photo that the user has set, after asking Telegram for the list of
+    the photos of the user. The way it was done before the id of the photo was used (see
+    _download_user_profile_photo), still the way for the users that don't have it
     :param telegram_user: The Telegram user to download the photo of
     :return: The path of the downloaded photo, None if the user has none
     :raises TelegramError: If Telegram refuses the lookup or the download, RetryAfter included

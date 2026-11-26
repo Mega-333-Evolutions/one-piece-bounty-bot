@@ -120,6 +120,24 @@ API_HASH = Environment("API_HASH")
 TZ = Environment("TZ", default_value="Asia/Kolkata")
 # Log level
 LOG_LEVEL = Environment("LOG_LEVEL", default_value="INFO")
+# FastTelethon (https://gist.github.com/painor/7e74de80ae0c819d3e9abcf9989a8dd6): upload the files
+# that the bot sends (bounty posters, the videos and pictures of the reddit posts...) in the
+# biggest parts that Telegram takes, and send the parts of a big file (more than 5 MiB) through
+# several connections to Telegram at the same time instead of one after the other (the way Telethon
+# does it). If the new connections ever fail, the bot's own connection sends the file; turn this
+# off to always upload the way Telethon does
+ENABLE_FAST_UPLOAD = Environment("ENABLE_FAST_UPLOAD", default_value="True")
+# The most new connections to Telegram that FastTelethon has open at the same time, for all the
+# uploads together: one for every 5 MiB of a file, up to this (the gist's 20 for 100 MiB). Telegram
+# answers with flood waits if there are too many. 1 sends every file through the bot's own
+# connection
+FAST_UPLOAD_MAX_CONNECTIONS = Environment("FAST_UPLOAD_MAX_CONNECTIONS", default_value="20")
+# Run the bot on uvloop, a faster event loop than the one of Python (not for Windows, which doesn't
+# have it), when it is installed
+ENABLE_UVLOOP = Environment("ENABLE_UVLOOP", default_value="True")
+# How many profile photos the bot keeps on disk, so that the next bounty poster (/status) of a user
+# doesn't download the photo from Telegram again. 0 to keep none
+PROFILE_PHOTO_CACHE_SIZE = Environment("PROFILE_PHOTO_CACHE_SIZE", default_value="200")
 
 # DATABASE
 # Database name
@@ -205,16 +223,17 @@ REDDIT_FALLBACK_SUBREDDITS = Environment(
     "REDDIT_FALLBACK_SUBREDDITS", default_value="OnePiecePowerScaling|onepiecetheories"
 )
 # The most characters of the description of a reddit post that are sent (the rest is cut, with the
-# button of the post to read it all). A rich message can have 32,768 characters, but a theory of
-# r/onepiecetheories with the whole of it would fill the chat
+# button of the post to read it all). A rich message can have 32,768 characters, which is what the
+# description is let to have by default (the title and the rest of the message take some of them).
+# A smaller number cuts the descriptions shorter
 REDDIT_POST_MAX_DESCRIPTION_LENGTH = Environment(
-    "REDDIT_POST_MAX_DESCRIPTION_LENGTH", default_value="3000"
+    "REDDIT_POST_MAX_DESCRIPTION_LENGTH", default_value="32768"
 )
-# Address of the Telegram Bot API the reddit posts are sent through. They are rich messages, which
-# only the Bot API (HTTP) can send, not MTProto, which the rest of the bot uses. Only change it to
-# use a Bot API server of your own (e.g. http://localhost:8081)
-TELEGRAM_BOT_API_URL = Environment(
-    "TELEGRAM_BOT_API_URL", default_value="https://api.telegram.org"
+# The colours of the button of a reddit post (primary, danger, success), separated by |. Every post
+# has the next one of them, so that the colour changes with each post. Only one makes them all the
+# same
+REDDIT_POST_BUTTON_STYLES = Environment(
+    "REDDIT_POST_BUTTON_STYLES", default_value="primary|danger|success"
 )
 
 # SUPABASE

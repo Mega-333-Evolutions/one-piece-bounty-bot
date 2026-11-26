@@ -1,5 +1,11 @@
 python-dotenv==1.0.0
-Telethon>=1.40,<2.0
+# 1.45 is the first with the block of buttons of the rich messages (the reddit posts are sent as them)
+Telethon>=1.45,<2.0
+# Speed-ups, which the bot uses when they are installed (it works without them, and says at startup
+# which it has). cryptg: Telethon encrypts everything that is sent and received (and every part of
+# every file) in compiled code instead of Python. uvloop: a faster event loop (Linux and macOS)
+cryptg>=0.5
+uvloop>=0.21; sys_platform != "win32" and platform_python_implementation == "CPython"
 peewee~=3.17.0
 asyncpraw~=8.0.2
 APScheduler==3.10.4

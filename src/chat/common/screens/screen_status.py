@@ -1,4 +1,6 @@
 import datetime
+import logging
+import time
 
 from src.tg_compat import Update
 from src.tg_compat.error import TelegramError
@@ -35,7 +37,7 @@ from src.model.enums.MessageSource import MessageSource
 from src.model.enums.SavedMedia import SavedMedia
 from src.model.enums.SavedMediaType import SavedMediaType
 from src.model.error.GroupChatError import GroupChatError, GroupChatException
-from src.service.bounty_poster_service import get_bounty_poster
+from src.service.bounty_poster_service import SLOW_POSTER_LOG_SECONDS, get_bounty_poster
 from src.service.crew_service import get_crew_abilities_text, get_crew_name_with_deeplink
 from src.service.devil_fruit_service import get_devil_fruit_abilities_text
 from src.service.impel_down_service import get_post_bail_deeplink_button
@@ -350,11 +352,14 @@ async def send_bounty_poster(
     except AttributeError:
         replied_telegram_user = None
 
+    started_at = time.perf_counter()
     poster_path = await get_bounty_poster(update, user, telegram_user=replied_telegram_user)
     poster: SavedMedia = SavedMedia(media_type=SavedMediaType.PHOTO)
     with open(poster_path, "rb") as media_id:
         poster.media_id = media_id.read()
+    poster_seconds = time.perf_counter() - started_at
 
+    started_at = time.perf_counter()
     await full_media_send(
         context,
         saved_media=poster,
@@ -365,6 +370,17 @@ async def send_bounty_poster(
         add_delete_button=True,
         send_in_private_chat=send_in_private_chat,
         ignore_forbidden_exception=True,
+    )
+    send_seconds = time.perf_counter() - started_at
+
+    # Where the time of a /status with a poster went (the poster is drawn: see get_bounty_poster
+    # for what its time is made of; the poster is uploaded and sent): INFO when it was slow
+    total_seconds = poster_seconds + send_seconds
+    logging.log(
+        logging.INFO if total_seconds >= SLOW_POSTER_LOG_SECONDS else logging.DEBUG,
+        f"Bounty poster of user {user.tg_user_id} sent in {total_seconds:.2f}s: poster"
+        f" {poster_seconds:.2f}s, upload and send {send_seconds:.2f}s"
+        f" ({len(poster.media_id) // 1024} KB)",
     )
 
 

@@ -1,79 +1,35 @@
 """
-Rich messages, the messages Telegram added to the Bot API in version 10.1: headings, slideshows of
-photos and videos, quotes with an author, buttons between the paragraphs and so on, in one message.
-The blocks that are sent here need version 10.2 and the buttons 10.3, so a Bot API server of your
-own (TELEGRAM_BOT_API_URL) has to be that new. The one of Telegram, api.telegram.org, is.
+Rich messages: headings, slideshows of photos and videos, lists, tables, blocks that open and close
+("Show Description"), buttons between the paragraphs and so on, in one message (Telegram added them
+in 2026). Telethon sends them over MTProto, like all the other messages of the bot, from version
+1.45, the first that has the block of buttons (1.44 has the rest of the blocks, and not that one).
 
-Only the Bot API (HTTP) sends them: Telethon, through which the rest of the bot talks to Telegram,
-has no way of sending them. So this file builds the blocks of a rich message (the types are
-described at https://core.telegram.org/bots/api#inputrichblock) and sends them with
-sendRichMessage, failing with the errors (BadRequest, Forbidden, NetworkError...) that the rest of
-the bot already knows how to handle.
-
-The bot token is in the address of every request of the Bot API, and the libraries put the address
-in the text of their errors. So the token is never kept in a variable that outlives the request,
-and whatever an error says about it is removed before the error leaves this file.
+This file is where a rich message is described: the functions that make its text and its blocks
+(plain dicts, in the shape of the types that Telegram documents at
+https://core.telegram.org/bots/api#inputrichblock, which is only how the message is written down),
+and the ones that measure them and cut them to the size that a message can have. Sending it is the
+work of context.bot.send_rich_message (src/tg_compat/rich.py), which turns them into the objects
+that Telethon sends through MTProto and uploads the files that they show.
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
-import logging
-import mimetypes
-import os
-from typing import NamedTuple
-
-import requests
-
-import resources.Environment as Env
-from src.tg_compat.error import (
-    BadRequest,
-    Forbidden,
-    NetworkError,
-    RetryAfter,
-    TelegramError,
-    TimedOut,
-)
-
-SEND_RICH_MESSAGE_METHOD = "sendRichMessage"
-
-# urllib3, which sends the requests, writes the address of every one of them to the log at DEBUG
-# level ('"POST /bot<token>/sendRichMessage HTTP/1.1" 200'), and the address has the bot token in
-# it. With LOG_LEVEL=DEBUG the token would be in the log (and in what is sent to Sentry), so this
-# logger is kept from saying it. It still says its warnings, which have no address in them
-logging.getLogger("urllib3.connectionpool").setLevel(logging.WARNING)
-
-# Seconds to wait to connect to the Bot API, and to wait for it between two pieces of the exchange
-# (a video being uploaded takes much longer than that, but it never stands still)
-CONNECT_TIMEOUT_SECONDS = 15
-READ_TIMEOUT_SECONDS = 300
-
-# The biggest file the Bot API takes from a bot in an upload (50 MB). Photos have a limit of their
-# own (10 MB), which Telegram applies by itself
-BOT_API_UPLOAD_LIMIT_BYTES = 50 * 1024 * 1024
-
 # What a RichText is: a plain string, a list of RichText, or a dict with a "type" (bold, url...)
 RichText = str | list | dict
 
+# The most characters that the text of a rich message can have (what Telegram says of the messages
+# that it takes in its visual editor, which are the ones that the bot sends)
+MESSAGE_CHARACTER_LIMIT = 32768
 
-class RichMessageFile(NamedTuple):
-    """A file that goes with a rich message, which refers to it as attach://<name>"""
+ELLIPSIS = "…"
 
-    name: str
-    path: str
-    file_name: str | None = None
-    content_type: str | None = None
+# The colours that the button of a message can have. Telegram takes no other for a button that
+# opens a link ("link", which is a button without borders, is only for the ones that call the bot)
+BUTTON_STYLES = ("primary", "danger", "success")
 
-
-def get_attach_reference(name: str) -> str:
-    """
-    Get how a block refers to a file that is uploaded with the message
-    :param name: The name of the file (RichMessageFile.name)
-    :return: The reference
-    """
-
-    return f"attach://{name}"
+# Where the text of a cut stops, if there is a space this near to the end of it (as part of what is
+# cut), so that a word is not left in half
+_WORD_BOUNDARY_RATIO = 0.7
 
 
 # -------------------------------------------------------------------------------------------------
@@ -135,6 +91,25 @@ def heading_block(text: RichText, size: int = 1) -> dict:
 def paragraph_block(text: RichText) -> dict:
     """A paragraph of text"""
     return {"type": "paragraph", "text": text}
+
+
+def preformatted_block(text: RichText, language: str | None = None) -> dict:
+    """
+    A block of code: monospace, with the lines and the spaces as they are
+    :param text: The text
+    :param language: The programming language of the text
+    :return: The block
+    """
+
+    block = {"type": "pre", "text": text}
+    if language:
+        block["language"] = language
+    return block
+
+
+def divider_block() -> dict:
+    """A line that separates what is above it from what is below it"""
+    return {"type": "divider"}
 
 
 def _with_caption(block: dict, caption: RichText | None) -> dict:
@@ -245,7 +220,7 @@ def quote_block(blocks: list[dict], credit: RichText | None = None) -> dict:
     """
     A quote
     :param blocks: The blocks of the quote
-    :param credit: The author of the quote
+    :param credit: The author of the quote, if it says one
     :return: The block
     """
 
@@ -255,208 +230,315 @@ def quote_block(blocks: list[dict], credit: RichText | None = None) -> dict:
     return block
 
 
-def buttons_block(buttons: list[tuple[str, str]], align: str = "center") -> dict:
+def details_block(summary: RichText, blocks: list[dict], is_open: bool = False) -> dict:
+    """
+    A block that opens and closes: the summary is always there, and what it hides is shown when it
+    is tapped ("Show Description")
+    :param summary: What is always shown
+    :param blocks: What it hides
+    :param is_open: If it is open when the message is shown
+    :return: The block
+    """
+
+    block = {"type": "details", "summary": summary, "blocks": blocks}
+    if is_open:
+        block["is_open"] = True
+    return block
+
+
+def list_block(
+    items: list[list[dict]], is_ordered: bool = False, start: int = 1, label_type: str = "1"
+) -> dict:
+    """
+    A list
+    :param items: The blocks of every item (a paragraph, and the list that is inside it if it has
+    one)
+    :param is_ordered: If the items have a number
+    :param start: The number of the first item, if they have
+    :param label_type: What the numbers are: "1" (1, 2, 3), "a" or "A" (letters), "i" or "I"
+    (Roman numerals)
+    :return: The block
+    """
+
+    list_items = []
+    for number, blocks in enumerate(items, start):
+        item: dict = {"blocks": blocks}
+        if is_ordered:
+            item["value"] = number
+            item["type"] = label_type
+        list_items.append(item)
+
+    return {"type": "list", "items": list_items}
+
+
+def table_cell(text: RichText | None, is_header: bool = False, align: str = "left") -> dict:
+    """
+    A cell of a table
+    :param text: The text of the cell
+    :param is_header: If it is the cell of a header
+    :param align: Where the text is in the cell: left, center or right
+    :return: The cell
+    """
+
+    cell: dict = {"text": text if text else "", "align": align}
+    if is_header:
+        cell["is_header"] = True
+    return cell
+
+
+def table_block(
+    rows: list[list[dict]], caption: RichText | None = None, is_bordered: bool = True
+) -> dict:
+    """
+    A table
+    :param rows: The cells of every row (see table_cell)
+    :param caption: The caption of the table
+    :param is_bordered: If the table has borders
+    :return: The block
+    """
+
+    block: dict = {"type": "table", "cells": rows}
+    if is_bordered:
+        block["is_bordered"] = True
+    if caption:
+        block["caption"] = caption
+    return block
+
+
+def buttons_block(
+    buttons: list[tuple[str, str]], align: str = "center", style: str | None = None
+) -> dict:
     """
     A row of buttons that open a link
     :param buttons: (the text of the button, the link it opens)
     :param align: Where the buttons are: left, center or right
+    :param style: The colour of the buttons (one of BUTTON_STYLES), None for the one that Telegram
+    gives them
     :return: The block
     """
 
-    return {
-        "type": "buttons",
-        "buttons": [{"text": text, "url": url} for text, url in buttons],
-        "align": align,
-    }
+    items = []
+    for text, url in buttons:
+        button = {"text": text, "url": url}
+        if style:
+            button["style"] = style
+        items.append(button)
+
+    return {"type": "buttons", "buttons": items, "align": align}
 
 
 # -------------------------------------------------------------------------------------------------
-# Sending
+# Measuring
 # -------------------------------------------------------------------------------------------------
 
 
-def get_content_type(file_name: str) -> str:
+def get_text_length(text: RichText | None) -> int:
     """
-    Get the content type of a file
-    :param file_name: The name of the file
-    :return: The content type
-    """
-
-    return mimetypes.guess_type(file_name)[0] or "application/octet-stream"
-
-
-def scrub_token(text: str) -> str:
-    """
-    Remove the bot token from a text
+    Count the characters that a text shows
     :param text: The text
-    :return: The text without the token
+    :return: The characters (the address of a link is not shown, so it is not counted)
     """
 
-    try:
-        token = Env.BOT_TOKEN.get_or_none()
-    except (
-        Exception
-    ):  # Not set: there is no token to remove, and this runs while an error is handled
-        token = None
+    if not text:
+        return 0
+    if isinstance(text, str):
+        return len(text)
+    if isinstance(text, list):
+        return sum(get_text_length(part) for part in text)
 
-    if token:
-        text = text.replace(token, "<bot token>")
-    return text
+    return get_text_length(text.get("text"))
 
 
-def _call_bot_api(method: str, data: dict, files: list[RichMessageFile] | None) -> dict:
+def _get_block_length(block: dict) -> int:
     """
-    Call a method of the Bot API
-    :param method: The method
-    :param data: The parameters of the method (the form fields of the request)
-    :param files: The files that are uploaded with the request, if any
-    :return: The answer of the Bot API (the "result" of it)
-    :raises TimedOut, NetworkError: If Telegram can not be reached or fails
-    :raises BadRequest, Forbidden, RetryAfter, TelegramError: If Telegram does not take the request
+    Count the characters that a block shows, with the ones of the blocks that it has inside
+    :param block: The block
+    :return: The characters
     """
 
-    opened_files = []
-    try:
-        form_files = None
-        if files:
-            form_files = {}
-            for file in files:
-                opened_file = open(file.path, "rb")
-                opened_files.append(opened_file)
-                file_name = file.file_name or os.path.basename(file.path)
-                form_files[file.name] = (
-                    file_name,
-                    opened_file,
-                    file.content_type or get_content_type(file_name),
-                )
+    total = get_text_length(block.get("text")) + get_text_length(block.get("summary"))
+    total += get_text_length(block.get("credit"))
 
-        # The address (which has the token) is made here and kept nowhere
-        response = requests.post(
-            f"{Env.TELEGRAM_BOT_API_URL.get().rstrip('/')}/bot{Env.BOT_TOKEN.get()}/{method}",
-            data=data,
-            files=form_files,
-            timeout=(CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS),
-        )
+    caption = block.get("caption")
+    total += get_text_length(caption.get("text") if isinstance(caption, dict) else caption)
 
-    except requests.exceptions.ConnectTimeout:
-        # The request never got to Telegram, so nothing was sent: it can be tried again as it is
-        raise NetworkError(f"Timed out connecting to the Bot API ({method})") from None
-    except requests.exceptions.Timeout:
-        # The request got to Telegram, which may have sent the message by now (a video takes a
-        # while to be processed): whoever calls this must not send the same message again blindly
-        raise TimedOut(f"Timed out calling {method} of the Bot API") from None
-    except requests.exceptions.RequestException as e:
-        raise NetworkError(
-            scrub_token(f"Could not reach the Bot API ({method}): {type(e).__name__}")
-        ) from None
-    finally:
-        for opened_file in opened_files:
-            opened_file.close()
+    total += get_blocks_length(block.get("blocks") or [])
+    for item in block.get("items") or []:
+        total += get_blocks_length(item.get("blocks") or [])
+    for row in block.get("cells") or []:
+        total += sum(get_text_length(cell.get("text")) for cell in row)
+    for button in block.get("buttons") or []:
+        total += get_text_length(button.get("text"))
 
-    try:
-        answer = response.json()
-        if not isinstance(answer, dict):
-            raise ValueError("not an object")
-    except ValueError:
-        # Not Telegram's answer: a proxy or a server that is down (e.g. 502 Bad Gateway)
-        raise NetworkError(
-            f"The Bot API answered {response.status_code} with something that is not JSON"
-            f" ({method})"
-        ) from None
-
-    if answer.get("ok"):
-        return answer.get("result")
-
-    error_code = answer.get("error_code", response.status_code)
-    description = scrub_token(str(answer.get("description") or f"Error {error_code}"))
-    parameters = answer.get("parameters") or {}
-
-    if error_code == 429:
-        raise RetryAfter(parameters.get("retry_after", 1))
-    if error_code == 403:
-        raise Forbidden(description)
-    if error_code in (400, 404):
-        # 404 is a Bot API that doesn't know the method (e.g. one older than rich messages)
-        raise BadRequest(description)
-    if error_code >= 500:
-        raise NetworkError(f"Telegram failed ({error_code}): {description}")
-
-    raise TelegramError(f"{error_code}: {description}")
+    return total
 
 
-def send_rich_message_blocking(
-    chat_id: int | str,
-    blocks: list[dict],
-    files: list[RichMessageFile] | None = None,
-    disable_notification: bool = True,
-    message_thread_id: int | None = None,
-    reply_to_message_id: int | None = None,
-) -> dict:
+def get_blocks_length(blocks: list[dict]) -> int:
     """
-    Send a rich message. Blocks until it is sent (a video takes a while), so the bot has to call
-    send_rich_message instead
-    :param chat_id: The chat
-    :param blocks: The blocks of the message
-    :param files: The files that are uploaded with the message, which the blocks refer to with
-    get_attach_reference
-    :param disable_notification: If the message is sent without sound
-    :param message_thread_id: The topic of the chat, if it is a forum
-    :param reply_to_message_id: The message of the chat that it is a reply to. If that message is
-    gone (the user deleted it while the post was being got) the message is sent without the reply
-    :return: The message that was sent, as the Bot API describes it (with its message_id)
-    :raises TimedOut, NetworkError: If Telegram can not be reached or fails
-    :raises BadRequest, Forbidden, RetryAfter, TelegramError: If Telegram does not take the message
+    Count the characters that some blocks show
+    :param blocks: The blocks
+    :return: The characters
     """
 
-    data = {
-        "chat_id": str(chat_id),
-        "rich_message": json.dumps({"blocks": blocks}, ensure_ascii=False, separators=(",", ":")),
-    }
-    if disable_notification:
-        data["disable_notification"] = "true"
-    if message_thread_id is not None:
-        data["message_thread_id"] = str(message_thread_id)
-    if reply_to_message_id is not None:
-        data["reply_parameters"] = json.dumps(
-            {"message_id": reply_to_message_id, "allow_sending_without_reply": True},
-            separators=(",", ":"),
-        )
-
-    sent_message = _call_bot_api(SEND_RICH_MESSAGE_METHOD, data, files)
-    if not isinstance(sent_message, dict) or "message_id" not in sent_message:
-        logging.warning("The Bot API sent a rich message but did not say which message it is")
-        return {"message_id": None}
-
-    return sent_message
+    return sum(_get_block_length(block) for block in blocks)
 
 
-async def send_rich_message(
-    chat_id: int | str,
-    blocks: list[dict],
-    files: list[RichMessageFile] | None = None,
-    disable_notification: bool = True,
-    message_thread_id: int | None = None,
-    reply_to_message_id: int | None = None,
-) -> dict:
+# -------------------------------------------------------------------------------------------------
+# Cutting
+# -------------------------------------------------------------------------------------------------
+
+
+def _cut_text_parts(text: RichText, max_length: int) -> tuple[RichText, int]:
     """
-    Send a rich message, without making the bot stand still while it is uploaded
-    :param chat_id: The chat
-    :param blocks: The blocks of the message
-    :param files: The files that are uploaded with the message
-    :param disable_notification: If the message is sent without sound
-    :param message_thread_id: The topic of the chat, if it is a forum
-    :param reply_to_message_id: The message of the chat that it is a reply to
-    :return: The message that was sent, as the Bot API describes it (with its message_id)
-    :raises TimedOut, NetworkError: If Telegram can not be reached or fails
-    :raises BadRequest, Forbidden, RetryAfter, TelegramError: If Telegram does not take the message
+    Keep the first characters of a text, with all the formatting that they have (a spoiler that is
+    cut is still a spoiler: the text that is left is hidden as the whole of it was)
+    :param text: The text
+    :param max_length: The most characters to keep
+    :return: The text that is kept, and how many characters it has
     """
 
-    return await asyncio.to_thread(
-        send_rich_message_blocking,
-        chat_id,
-        blocks,
-        files,
-        disable_notification,
-        message_thread_id,
-        reply_to_message_id,
-    )
+    if isinstance(text, str):
+        if len(text) <= max_length:
+            return text, len(text)
+
+        kept = text[:max_length]
+        space = max(kept.rfind(" "), kept.rfind("\n"))
+        if space >= max_length * _WORD_BOUNDARY_RATIO:
+            kept = kept[:space]
+        kept = kept.rstrip()
+        return kept, len(kept)
+
+    if isinstance(text, list):
+        parts: list[RichText] = []
+        used = 0
+        for part in text:
+            if used >= max_length:
+                break
+            kept, length = _cut_text_parts(part, max_length - used)
+            if length:
+                parts.append(kept)
+            used += length
+        return parts, used
+
+    kept, length = _cut_text_parts(text.get("text"), max_length)
+    return {**text, "text": kept}, length
+
+
+def cut_text(text: RichText, max_length: int) -> RichText:
+    """
+    Cut a text that is too long
+    :param text: The text
+    :param max_length: The most characters that it can have (the ellipsis that says that it was
+    cut included)
+    :return: The text, with an ellipsis at its end if it was cut. Empty if nothing of it fits
+    """
+
+    if get_text_length(text) <= max_length:
+        return text
+    if max_length < 2:
+        return ""
+
+    kept, length = _cut_text_parts(text, max_length - len(ELLIPSIS))
+    if not length:
+        return ""
+
+    return [kept, ELLIPSIS]
+
+
+def _cut_block(block: dict, max_length: int) -> tuple[dict | None, bool]:
+    """
+    Cut a block that has more characters than fit
+    :param block: The block
+    :param max_length: The most characters that it can have
+    :return: The block that is left, None if nothing of it fits, and if what is left ends with an
+    ellipsis (the text of a block that was cut says that it was)
+    """
+
+    kind = block.get("type")
+
+    if kind in ("paragraph", "heading", "pre"):
+        text = cut_text(block.get("text"), max_length)
+        return ({**block, "text": text}, True) if get_text_length(text) else (None, False)
+
+    if kind in ("blockquote", "details"):
+        blocks, has_ellipsis = _cut_blocks(block.get("blocks") or [], max_length)
+        return ({**block, "blocks": blocks}, has_ellipsis) if blocks else (None, False)
+
+    if kind == "list":
+        items: list[dict] = []
+        has_ellipsis = False
+        for item in block.get("items") or []:
+            length = get_blocks_length(item.get("blocks") or [])
+            if length <= max_length:
+                items.append(item)
+                max_length -= length
+                continue
+
+            blocks, has_ellipsis = _cut_blocks(item.get("blocks") or [], max_length)
+            if blocks:
+                items.append({**item, "blocks": blocks})
+            break
+
+        return ({**block, "items": items}, has_ellipsis) if items else (None, False)
+
+    if kind == "table":
+        rows: list[list[dict]] = []
+        for row in block.get("cells") or []:
+            length = sum(get_text_length(cell.get("text")) for cell in row)
+            if length > max_length:
+                break
+            rows.append(row)
+            max_length -= length
+
+        return ({**block, "cells": rows}, False) if rows else (None, False)
+
+    return None, False
+
+
+def _cut_blocks(blocks: list[dict], max_length: int) -> tuple[list[dict], bool]:
+    """
+    Cut some blocks: the ones that fit are kept, the one that doesn't is cut, and the others are
+    left out
+    :param blocks: The blocks
+    :param max_length: The most characters that they can have
+    :return: The blocks that are left, and if the last of them ends with an ellipsis. Whether
+    something was cut is for whoever calls it to see (the blocks have fewer characters)
+    """
+
+    kept: list[dict] = []
+    for block in blocks:
+        length = _get_block_length(block)
+        if length <= max_length:
+            kept.append(block)
+            max_length -= length
+            continue
+
+        cut, has_ellipsis = _cut_block(block, max_length)
+        if cut is not None:
+            kept.append(cut)
+        return kept, has_ellipsis
+
+    return kept, False
+
+
+def limit_blocks(blocks: list[dict], max_length: int) -> list[dict]:
+    """
+    Cut some blocks to the characters that they are let to have: what comes first is kept, the
+    block that doesn't fit is cut at the end of a word, and what comes after it is left out. An
+    ellipsis says that it was cut
+    :param blocks: The blocks
+    :param max_length: The most characters that they can have, the ellipsis included
+    :return: The blocks (the same ones if they fit)
+    """
+
+    if get_blocks_length(blocks) <= max_length:
+        return blocks
+    if max_length < 2:
+        return []
+
+    kept, has_ellipsis = _cut_blocks(blocks, max_length - len(ELLIPSIS))
+    if kept and not has_ellipsis:
+        # Whole blocks were left out, so none of the ones that are left says it
+        kept = [*kept, paragraph_block(ELLIPSIS)]
+
+    return kept
