@@ -4,10 +4,12 @@ the blocks of the rich message that is sent for it. Nothing in here goes to the 
 all of it can be tried with the data that reddit gives (see reddit_service.py for what is sent, and
 when).
 
-The message is, from the top: the title (H1, in bold, with no link), the media (several of them are
-a slideshow that is swiped), the description in a block that is closed until "Show Description" is
-tapped (as long as the message can have: 32,768 characters), #Reddit and a button that opens the
-post, whose colour is not the same in every post.
+The message is, from the top: the title (H1, in bold, with no link), the flair of the post as a small
+button (like the "new" and "beta" ones of a menu: when it is tapped the bot says what kind of post it
+is), the media (one under the other, so that all of each of them is seen, or, if it is asked for, a
+slideshow that is swiped), the description in a block that is closed until "Show Description" is
+tapped (as long as the message can have: 32,768 characters) and a button that opens the post, whose
+colour is not the same in every post.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from src.utils.reddit_markdown_utils import (
     get_link_text,
     reddit_markdown_to_blocks,
 )
-from src.utils.reddit_media_utils import RedditVideoSource
+from src.utils.reddit_media_utils import RedditVideoSource, is_video_link
 from src.utils.rich_message_utils import (
     MESSAGE_CHARACTER_LIMIT,
     RichText,
@@ -37,6 +39,7 @@ from src.utils.rich_message_utils import (
     details_block,
     get_blocks_length,
     heading_block,
+    inline_button,
     limit_blocks,
     link,
     paragraph_block,
@@ -54,7 +57,6 @@ VIDEO = "video"
 BUTTON_TEXT = "Reddit Post Link"
 # What is always shown of the description, which is closed until it is tapped
 DESCRIPTION_SUMMARY = "Show Description"
-HASHTAG_TEXT = "#Reddit"
 
 # What the author of a post is called when the user is gone
 DELETED_AUTHOR = "[deleted]"
@@ -76,8 +78,29 @@ GALLERY_MIME_EXTENSIONS = {
     "image/gif": "gif",
 }
 
+# The extensions that the file of a picture of reddit can have, that are tried (in this order, after
+# the one that the address that reddit gives and its mime type say) when a file is not where it was
+# looked for: what reddit says a picture is (image/jpg) is not always how its file is named
+FALLBACK_IMAGE_EXTENSIONS = ("jpg", "png", "jpeg", "webp")
+# The most places where a picture is looked for (the first one that has it is the one that is used)
+MAX_MEDIA_CANDIDATES = 8
+
 # The hosts that are reddit itself, whose links are not the page that a link post shares
 REDDIT_HOSTS = ("reddit.com", "redd.it")
+
+# The flair of a post (the "Discussion" under the title) is a button that is tapped to see what kind
+# of post it is. What its data starts with, and the most that a button can have of it (bytes)
+FLAIR_CALLBACK_PREFIX = "rflair:"
+FLAIR_CALLBACK_MAX_BYTES = 64
+# The most characters of the flair that the button shows (the flairs of reddit have up to 64)
+FLAIR_BUTTON_MAX_LENGTH = 40
+# What the bot says when the button of the flair is tapped (at the top of the chat, like the "new
+# function - enjoy" of a menu), with the flair in it in lower case
+FLAIR_ANSWER = "this is a {flair} post"
+FLAIR_ANSWER_WITHOUT_NAME = "this is a post with a flair"
+# The colour of the button of the flair, when the one that is asked for is none: a button of a flair is
+# never without colour
+DEFAULT_FLAIR_STYLE = "primary"
 
 # The characters of a message (32,768) that the description does not use, for what the title, the
 # captions and the rest take, and for how Telegram counts (it doesn't say that it counts only what
@@ -125,6 +148,12 @@ class RedditMedia:
     height: int | None = None
     # A video that has no sound on reddit either (the loops that reddit makes of the GIFs)
     is_silent: bool = False
+    # The other places where the same picture (or GIF) is, which are tried, one after the other, if
+    # it is not in the first one: reddit's signed copies of it, and the extensions that its file
+    # could have. The first place that has it is the one that is used
+    fallback_urls: list[str] = field(default_factory=list)
+    # A video of another site (YouTube...), that is downloaded from the page where it is shown
+    is_external: bool = False
 
 
 @dataclass
@@ -141,6 +170,8 @@ class RedditPost:
     media: list[RedditMedia] = field(default_factory=list)
     # The page that a link post shares (not one of reddit)
     external_url: str | None = None
+    # What the post is called in the subreddit ("Discussion", "Theory"...), None if it has no flair
+    flair: str | None = None
 
 
 @dataclass
@@ -229,6 +260,113 @@ def _is_reddit_host(host: str) -> bool:
     )
 
 
+def _clean_url(value: Any) -> str | None:
+    """
+    Get an address that reddit sent (the ones of its API have HTML entities in them: &amp;)
+    :param value: The address
+    :return: The address, None if there is none or it is not one of the web
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    url = html.unescape(value).strip()
+    return url if urllib.parse.urlparse(url).scheme in ("http", "https") else None
+
+
+def _get_url_extension(url: str) -> str | None:
+    """
+    Get the extension of the file that an address is of
+    :param url: The address
+    :return: The extension in lower case, with no dot. None if the file has none
+    """
+
+    name = urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
+    if "." not in name:
+        return None
+
+    return name.rsplit(".", 1)[-1].lower() or None
+
+
+def _unique(urls: Iterable[str | None], limit: int = MAX_MEDIA_CANDIDATES) -> list[str]:
+    """
+    Get the addresses that there are, each of them once, in the order that they came
+    :param urls: The addresses (None is left out)
+    :param limit: The most that are given
+    :return: The addresses
+    """
+
+    unique: list[str] = []
+    for url in urls:
+        if url and url not in unique:
+            unique.append(url)
+
+    return unique[:limit]
+
+
+def _get_size_url(size: Any) -> str | None:
+    """
+    Get the address of a size of a preview that reddit made of a picture
+    :param size: What reddit sent of it (a dict with "url")
+    :return: The address, None if there is none
+    """
+
+    return _clean_url(size.get("url")) if isinstance(size, dict) else None
+
+
+def _get_gallery_urls(media_id: str, entry: dict, size: dict) -> list[str]:
+    """
+    Get the places where the file of a picture of a gallery can be, the one where it most likely is
+    first. Reddit says what a picture is (its mime type) and gives an address of its own preview host
+    (preview.redd.it, with a signature), but not where the file is: it is i.redd.it/<id>.<extension>,
+    and the extension is not always the one that the mime type says. So the places are: the file with
+    the extension of the address that reddit gives (that is how the file is named), the one of the
+    mime type, the signed address (which has the picture whatever its file is called), the other
+    extensions that a picture can have, and the smaller copies that reddit made, the biggest first
+    :param media_id: The id of the picture in the gallery
+    :param entry: What reddit sent of the picture (its media_metadata)
+    :param size: What reddit sent of the picture at its full size (the "s" of the entry)
+    :return: The addresses, with no more than MAX_MEDIA_CANDIDATES of them
+    """
+
+    signed_url = _clean_url(size.get("u"))
+    signed_extension = _get_url_extension(signed_url) if signed_url else None
+    mime_extension = GALLERY_MIME_EXTENSIONS.get(str(entry.get("m", "")).lower())
+
+    extensions = [
+        extension
+        for extension in (signed_extension, mime_extension)
+        if extension in FALLBACK_IMAGE_EXTENSIONS
+    ]
+    sizes = entry.get("p") if isinstance(entry.get("p"), list) else []
+    sizes = [size_of_preview for size_of_preview in sizes if isinstance(size_of_preview, dict)]
+    sizes.sort(key=lambda size_of_preview: -(_get_int(size_of_preview.get("x")) or 0))
+
+    return _unique(
+        [f"https://i.redd.it/{media_id}.{extension}" for extension in extensions]
+        + [signed_url]
+        + [f"https://i.redd.it/{media_id}.{extension}" for extension in FALLBACK_IMAGE_EXTENSIONS]
+        + [_clean_url(size_of_preview.get("u")) for size_of_preview in sizes]
+    )
+
+
+def _get_gallery_animation_urls(media_id: str, size: dict) -> list[str]:
+    """
+    Get the places where a GIF of a gallery can be: its file, then the video that reddit made of it
+    :param media_id: The id of the GIF in the gallery
+    :param size: What reddit sent of it at its full size (the "s" of the entry)
+    :return: The addresses
+    """
+
+    return _unique(
+        [
+            _clean_url(size.get("gif")),
+            f"https://i.redd.it/{media_id}.gif",
+            _clean_url(size.get("mp4")),
+        ]
+    )
+
+
 def _extract_gallery(source: Any) -> list[RedditMedia]:
     """
     Get the pictures of a gallery (a post with several of them)
@@ -258,27 +396,45 @@ def _extract_gallery(source: Any) -> list[RedditMedia]:
         caption = _get_clean_text(item.get("caption"))
         width, height = _get_int(size.get("x")), _get_int(size.get("y"))
 
-        if kind == "AnimatedImage":
+        signed_url = _clean_url(size.get("u"))
+        is_gif = "gif" in (
+            GALLERY_MIME_EXTENSIONS.get(str(entry.get("m", "")).lower()),
+            _get_url_extension(signed_url) if signed_url else None,
+        )
+
+        if kind == "AnimatedImage" or (kind == "Image" and is_gif):
+            urls = _get_gallery_animation_urls(media_id, size)
             gallery.append(
                 RedditMedia(
-                    ANIMATION, f"https://i.redd.it/{media_id}.gif", caption, None, width, height
+                    ANIMATION, urls[0], caption, None, width, height, fallback_urls=urls[1:]
                 )
             )
         elif kind == "Image":
-            extension = GALLERY_MIME_EXTENSIONS.get(str(entry.get("m", "")).lower(), "jpg")
-            media_kind = ANIMATION if extension == "gif" else PHOTO
+            urls = _get_gallery_urls(media_id, entry, size)
             gallery.append(
-                RedditMedia(
-                    media_kind,
-                    f"https://i.redd.it/{media_id}.{extension}",
-                    caption,
-                    None,
-                    width,
-                    height,
-                )
+                RedditMedia(PHOTO, urls[0], caption, None, width, height, fallback_urls=urls[1:])
             )
 
     return gallery
+
+
+def _get_video_source(reddit_video: dict) -> RedditVideoSource:
+    """
+    Get the video of reddit that a post has
+    :param reddit_video: What reddit sent of it (with the address of its file in "fallback_url")
+    :return: The video
+    """
+
+    # (the addresses of the API of reddit have &amp; in them when it is asked for the escaped
+    # version)
+    return RedditVideoSource(
+        fallback_url=html.unescape(reddit_video["fallback_url"]),
+        hls_url=html.unescape(reddit_video["hls_url"]) if reddit_video.get("hls_url") else None,
+        dash_url=html.unescape(reddit_video["dash_url"]) if reddit_video.get("dash_url") else None,
+        width=_get_int(reddit_video.get("width")),
+        height=_get_int(reddit_video.get("height")),
+        duration=_get_int(reddit_video.get("duration")),
+    )
 
 
 def _extract_video(source: Any) -> RedditMedia | None:
@@ -298,16 +454,7 @@ def _extract_video(source: Any) -> RedditMedia | None:
     if reddit_video is None or not reddit_video.get("fallback_url"):
         return None
 
-    # (the addresses of the API of reddit have &amp; in them when it is asked for the escaped
-    # version)
-    video_source = RedditVideoSource(
-        fallback_url=html.unescape(reddit_video["fallback_url"]),
-        hls_url=html.unescape(reddit_video["hls_url"]) if reddit_video.get("hls_url") else None,
-        dash_url=html.unescape(reddit_video["dash_url"]) if reddit_video.get("dash_url") else None,
-        width=_get_int(reddit_video.get("width")),
-        height=_get_int(reddit_video.get("height")),
-        duration=_get_int(reddit_video.get("duration")),
-    )
+    video_source = _get_video_source(reddit_video)
     is_silent = bool(reddit_video.get("is_gif"))
 
     return RedditMedia(
@@ -317,6 +464,67 @@ def _extract_video(source: Any) -> RedditMedia | None:
         width=video_source.width,
         height=video_source.height,
         is_silent=is_silent,
+    )
+
+
+def _extract_preview_video(source: Any) -> RedditMedia | None:
+    """
+    Get the video that reddit made of a GIF that a post links to in another site (the .gifv of imgur,
+    redgifs...): the GIF is a video in reddit's own host, which is a place that does not close its
+    door to the bot, and that does not have to be downloaded as a GIF (which is far bigger)
+    :param source: The post
+    :return: The video (a GIF if reddit says so), None if reddit has made none
+    """
+
+    preview = _read(source, "preview")
+    reddit_video = preview.get("reddit_video_preview") if isinstance(preview, dict) else None
+    if not isinstance(reddit_video, dict) or not reddit_video.get("fallback_url"):
+        return None
+
+    video_source = _get_video_source(reddit_video)
+
+    return RedditMedia(
+        kind=ANIMATION if reddit_video.get("is_gif") else VIDEO,
+        url=video_source.fallback_url,
+        video=video_source,
+        width=video_source.width,
+        height=video_source.height,
+        is_silent=True,  # (the preview that reddit makes has no sound)
+    )
+
+
+def _get_preview_urls(source: Any, is_animation: bool) -> list[str]:
+    """
+    Get the places where a picture (or a GIF) that a post links to is, other than the link: the copies
+    that reddit made of it in its own host, which is there when the site that the post links to
+    (imgur...) does not give the picture to the bot, or the file is not where it is said to be
+    :param source: The post
+    :param is_animation: True if it is a GIF: the GIF and the video of it that reddit made. If it
+    is not, the picture at its full size and then the smaller ones, the biggest first
+    :return: The addresses, none if reddit made no preview
+    """
+
+    preview = _read(source, "preview")
+    images = preview.get("images") if isinstance(preview, dict) else None
+    image = images[0] if isinstance(images, list) and images else None
+    if not isinstance(image, dict):
+        return []
+
+    if is_animation:
+        variants = image.get("variants") if isinstance(image.get("variants"), dict) else {}
+        return _unique(
+            _get_size_url(variants[name].get("source"))
+            for name in ("gif", "mp4")
+            if isinstance(variants.get(name), dict)
+        )
+
+    resolutions = image.get("resolutions") if isinstance(image.get("resolutions"), list) else []
+    resolutions = [resolution for resolution in resolutions if isinstance(resolution, dict)]
+    resolutions.sort(key=lambda resolution: -(_get_int(resolution.get("width")) or 0))
+
+    return _unique(
+        [_get_size_url(image.get("source"))]
+        + [_get_size_url(resolution) for resolution in resolutions]
     )
 
 
@@ -335,11 +543,42 @@ def _extract_image(source: Any) -> RedditMedia | None:
         return None
 
     if path.endswith(ANIMATION_EXTENSIONS):
-        return RedditMedia(ANIMATION, url)
+        return RedditMedia(ANIMATION, url, fallback_urls=_get_preview_urls(source, True))
     if path.endswith(IMAGE_EXTENSIONS):
-        return RedditMedia(PHOTO, url)
+        return RedditMedia(PHOTO, url, fallback_urls=_get_preview_urls(source, False))
 
     return None
+
+
+def _extract_external_video(source: Any) -> RedditMedia | None:
+    """
+    Get the video of a link post that shares one of another site (a YouTube link), which reddit shows
+    as a video in the post
+    :param source: The post
+    :return: The video (its address is the one of the page, where the video is downloaded from).
+    None if the post doesn't share a video that reddit shows, or it is of a site that is not known
+    """
+
+    if _read(source, "is_self", False):
+        return None
+
+    url = _clean_url(str(_read(source, "url_overridden_by_dest") or _read(source, "url", "")))
+    if url is None or not is_video_link(url):
+        return None
+
+    # What reddit says about the post: its hint, or the video that its page embeds. A page of the site
+    # that is not a video (a channel, a playlist) is not shown as one, and is a link
+    is_video = _read(source, "post_hint", "") == "rich:video"
+    for field_name in ("media", "secure_media"):
+        media = _read(source, field_name)
+        oembed = media.get("oembed") if isinstance(media, dict) else None
+        if isinstance(oembed, dict) and oembed.get("type") == "video":
+            is_video = True
+
+    if not is_video:
+        return None
+
+    return RedditMedia(VIDEO, url, is_external=True)
 
 
 def _extract_media(source: Any) -> list[RedditMedia]:
@@ -353,12 +592,45 @@ def _extract_media(source: Any) -> list[RedditMedia]:
     if gallery:
         return gallery
 
-    video = _extract_video(source)
-    if video is not None:
-        return [video]
+    for extract in (
+        _extract_video,
+        _extract_image,
+        _extract_preview_video,
+        _extract_external_video,
+    ):
+        media = extract(source)
+        if media is not None:
+            return [media]
 
-    image = _extract_image(source)
-    return [image] if image is not None else []
+    return []
+
+
+def _extract_flair(source: Any) -> str | None:
+    """
+    Get the flair of a post: what the subreddit calls it ("Discussion", "Theory"...)
+    :param source: The post
+    :return: The flair, with no emojis (they are not text), None if the post has none
+    """
+
+    def clean(text: Any) -> str | None:
+        cleaned = _get_clean_text(text)
+        if not cleaned:
+            return None
+
+        # (the emojis of a subreddit are in the text as :name:)
+        return " ".join(re.sub(r":[A-Za-z0-9_-]+:", " ", cleaned).split()) or None
+
+    richtext = _read(source, "link_flair_richtext", [])
+    if isinstance(richtext, list):
+        parts = [
+            str(part.get("t") or "")
+            for part in richtext
+            if isinstance(part, dict) and part.get("e") == "text"
+        ]
+        if flair := clean("".join(parts)):
+            return flair
+
+    return clean(_read(source, "link_flair_text"))
 
 
 def _extract_external_url(source: Any) -> str | None:
@@ -418,8 +690,10 @@ def extract_post(submission: Any) -> RedditPost:
         if media:
             break
 
+    # The page that a post shares is its link when it has no media, and when its media is the video of
+    # that page: if the video can't be downloaded the link is what is sent
     external_url = None
-    if not media:
+    if not media or all(item.is_external for item in media):
         external_url = next(
             (url for url in (_extract_external_url(source) for source in sources) if url), None
         )
@@ -437,6 +711,8 @@ def extract_post(submission: Any) -> RedditPost:
         is_spoiler=any(bool(_read(source, "spoiler", False)) for source in sources),
         media=media,
         external_url=external_url,
+        # (the flair of the post in the subreddit, not the one that its original has in its own)
+        flair=_extract_flair(submission),
     )
 
 
@@ -631,11 +907,71 @@ def _get_plain_description_blocks(post: RedditPost) -> list[dict]:
     return [paragraph_block(spoiler(part) if post.is_spoiler else part) for part in parts if part]
 
 
+def get_flair_button_text(flair: str) -> str:
+    """
+    Get what the button of a flair says: the flair, cut if it is too long for a small button
+    :param flair: The flair
+    :return: The text
+    """
+
+    if len(flair) <= FLAIR_BUTTON_MAX_LENGTH:
+        return flair
+
+    return flair[: FLAIR_BUTTON_MAX_LENGTH - 1].rstrip() + "…"
+
+
+def get_flair_callback_data(flair: str) -> str:
+    """
+    Get what the button of a flair sends to the bot when it is tapped. It is the flair itself, so that
+    nothing has to be kept of the post: the bot can be restarted, and the button of an old message
+    still says what it did. It is cut where a button ends (64 bytes), never in the middle of a
+    character
+    :param flair: The flair
+    :return: The data
+    """
+
+    data = (FLAIR_CALLBACK_PREFIX + flair).encode("utf-8")[:FLAIR_CALLBACK_MAX_BYTES]
+    return data.decode("utf-8", errors="ignore")
+
+
+def get_flair_answer(callback_data: str | None) -> str | None:
+    """
+    Get what the bot says (at the top of the chat) when the button of a flair is tapped
+    :param callback_data: The data of the button that was tapped
+    :return: What to say, None if the button is not the one of a flair
+    """
+
+    if not isinstance(callback_data, str) or not callback_data.startswith(FLAIR_CALLBACK_PREFIX):
+        return None
+
+    flair = callback_data[len(FLAIR_CALLBACK_PREFIX) :].strip()
+    return FLAIR_ANSWER.format(flair=flair.lower()) if flair else FLAIR_ANSWER_WITHOUT_NAME
+
+
+def _get_flair_block(flair: str, style: str | None) -> dict:
+    """
+    Get the block with the flair of a post: a small button, like the "new" and "beta" ones of a menu
+    :param flair: The flair
+    :param style: The colour of the button (one of BUTTON_STYLES). It is never without one
+    :return: The block
+    """
+
+    return paragraph_block(
+        inline_button(
+            get_flair_button_text(flair),
+            get_flair_callback_data(flair),
+            style or DEFAULT_FLAIR_STYLE,
+        )
+    )
+
+
 def build_rich_blocks(
     post: RedditPost,
     media: list[RichMedia],
     max_description_length: int | None = None,
     button_style: str | None = None,
+    flair_style: str | None = None,
+    stack_media: bool = True,
 ) -> list[dict]:
     """
     Build the blocks of the rich message of a post
@@ -646,27 +982,32 @@ def build_rich_blocks(
     description is let to have what the rest of the message leaves of its 32,768 characters,
     whatever this says
     :param button_style: The colour of the button (one of BUTTON_STYLES), None for Telegram's own
+    :param flair_style: The colour of the button of the flair (one of BUTTON_STYLES). The button is
+    never without colour: it is DEFAULT_FLAIR_STYLE if this is None
+    :param stack_media: True to put the media one under the other, each of them whole. False for a
+    slideshow, where they are swiped, but Telegram shows them in a box of a size that is not theirs
     :return: The blocks, in the order of the message
     """
 
     blocks = [heading_block(bold(post.title), 1)]
 
+    if post.flair:
+        blocks.append(_get_flair_block(post.flair, flair_style))
+
     media_blocks = [_get_media_block(item, post.is_spoiler) for item in media]
-    if len(media_blocks) == 1:
-        blocks.append(media_blocks[0])
-    elif media_blocks:
+    if len(media_blocks) > 1 and not stack_media:
         blocks.append(slideshow_block(media_blocks))
+    else:
+        blocks.extend(media_blocks)
 
     # A post that shares a page has no description: the page is what it has to say. It is not in
-    # the block that closes, where it would be hidden
-    if post.external_url:
+    # the block that closes, where it would be hidden. When its video is in the message, the video is
+    # what it has to say, and the link is not sent
+    if post.external_url and not media:
         page = link(get_link_text(post.external_url), post.external_url)
         blocks.append(paragraph_block(spoiler(page) if post.is_spoiler else page))
 
-    footer = [
-        paragraph_block(HASHTAG_TEXT),
-        buttons_block([(BUTTON_TEXT, post.url)], "center", button_style),
-    ]
+    footer = [buttons_block([(BUTTON_TEXT, post.url)], "center", button_style)]
 
     room = (
         MESSAGE_CHARACTER_LIMIT
@@ -690,6 +1031,8 @@ def build_rich_blocks_versions(
     media: list[RichMedia],
     max_description_length: int | None = None,
     button_style: str | None = None,
+    flair_style: str | None = None,
+    stack_media: bool = True,
 ) -> list[list[dict]]:
     """
     Build the rich message of a post, and shorter versions of it for Telegram to take if it
@@ -699,16 +1042,24 @@ def build_rich_blocks_versions(
     :param media: The media that goes in the message
     :param max_description_length: The most characters of the description that are sent
     :param button_style: The colour of the button
+    :param flair_style: The colour of the button of the flair
+    :param stack_media: True to put the media one under the other (see build_rich_blocks)
     :return: The versions, the longest first. There is only one if the description is short
     """
 
-    versions = [build_rich_blocks(post, media, max_description_length, button_style)]
+    versions = [
+        build_rich_blocks(
+            post, media, max_description_length, button_style, flair_style, stack_media
+        )
+    ]
 
     details = next((block for block in versions[0] if block["type"] == "details"), None)
     description_length = get_blocks_length(details["blocks"]) if details else 0
 
     for length in RETRY_DESCRIPTION_LENGTHS:
         if length < description_length:
-            versions.append(build_rich_blocks(post, media, length, button_style))
+            versions.append(
+                build_rich_blocks(post, media, length, button_style, flair_style, stack_media)
+            )
 
     return versions

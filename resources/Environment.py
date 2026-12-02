@@ -229,12 +229,34 @@ REDDIT_FALLBACK_SUBREDDITS = Environment(
 REDDIT_POST_MAX_DESCRIPTION_LENGTH = Environment(
     "REDDIT_POST_MAX_DESCRIPTION_LENGTH", default_value="32768"
 )
-# The colours of the button of a reddit post (primary, danger, success), separated by |. Every post
-# has the next one of them, so that the colour changes with each post. Only one makes them all the
-# same
+# The colours of the button with the link of a reddit post (primary and danger: the others are left
+# out even if they are here), separated by |. Every post has the next one of them, so that the colour
+# changes with each post. Only one makes them all the same
 REDDIT_POST_BUTTON_STYLES = Environment(
-    "REDDIT_POST_BUTTON_STYLES", default_value="primary|danger|success"
+    "REDDIT_POST_BUTTON_STYLES", default_value="primary|danger"
 )
+# The colours that the button of the flair of a reddit post (the "Discussion" under the title, which is
+# tapped to see what kind of post it is) can have (primary, danger, success), separated by |. Every
+# post has one of them at random, and the button never has none
+REDDIT_POST_FLAIR_STYLES = Environment(
+    "REDDIT_POST_FLAIR_STYLES", default_value="primary|danger|success"
+)
+# How the pictures and the videos of a reddit post with more than one are shown: "stacked" (one under
+# the other, each of them whole, which is what it is by default) or "slideshow" (one that is swiped
+# sideways, where Telegram may show the sides of a picture cut)
+REDDIT_POST_MEDIA_LAYOUT = Environment("REDDIT_POST_MEDIA_LAYOUT", default_value="stacked")
+# Write the subtitles of the videos of the reddit posts on their picture (hard subtitles: they are in
+# every player, and can't be turned off). It makes the bot encode the picture of a video that has
+# subtitles, which a small host does at a few times the speed of the video: turn it off to send the
+# videos with no subtitles instead
+REDDIT_VIDEO_HARD_SUBTITLES = Environment("REDDIT_VIDEO_HARD_SUBTITLES", default_value="True")
+# The videos that a reddit post shares from YouTube and other sites are downloaded with yt-dlp, to be
+# sent instead of the link. YouTube may not let a server of a hosting company download its videos
+# ("Sign in to confirm you're not a bot"): the path of a file with the cookies of an account (the
+# Netscape format that yt-dlp reads) or the address of a proxy that YouTube doesn't block lets it. The
+# link is sent when the video can't be downloaded
+YTDLP_COOKIES_FILE = Environment("YTDLP_COOKIES_FILE", can_be_empty=True)
+YTDLP_PROXY = Environment("YTDLP_PROXY", can_be_empty=True)
 
 # SUPABASE
 # Supabase rest url

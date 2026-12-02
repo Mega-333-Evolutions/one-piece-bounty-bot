@@ -3611,9 +3611,11 @@ hash of, one never seen) and names with `_`, `.`, `-`, brackets and letters outs
 > **Round 13 changed parts of this section (see Round 13 below).** The posts are sent over MTProto with Telethon, not over the
 > HTTP Bot API (so part 5 and `TELEGRAM_BOT_API_URL` no longer apply). The description is in a "Show Description" block that
 > closes, not in a quote with the subreddit as its author, and it can have 32,768 characters, not 3000 (so the layout and what is
-> said of the description here are the old ones). The button says "Reddit Post Link" and its colour changes with every post.
+> said of the description here are the old ones). The button says "Reddit Post Link" and its colour (primary or danger) changes with every post. There is no #Reddit line any more.
 > Everything is uploaded from files (the media "by address" is not used any more), and a Telegram timeout no longer marks a post
-> as seen. The rest of this section (the setting, the other subreddits, the videos, the spoilers and the posts from a link) holds.
+> as seen. The pictures and videos of a post are one under the other, each whole, not a slideshow; the subtitles of a video are written on its
+> picture, not a separate track; a GIF is sent as a GIF; a post that shares a YouTube video is sent as the video; and the flair of the post is a
+> button under the title (all in Round 13). The rest of this section (the setting, the other subreddits, the spoilers and the posts from a link) holds.
 
 What you asked, in the order of your messages (Nov 17 with the screen recording, Nov 18 with the two later ones):
 
@@ -3871,9 +3873,9 @@ the types of Bot API 10.4 (Telegram's own description of the API: required field
   test.
 - A video that is over 48 MB in every quality is left out of the post (the rest is sent).
 
-## Round 13 (Nov 20 to Nov 26): the Reddit posts over MTProto with a "Show Description" block, FastTelethon + cryptg + uvloop, a faster /status, and the poster names
+## Round 13 (Nov 20 to Dec 2): the Reddit posts over MTProto with a "Show Description" block, FastTelethon + cryptg + uvloop, a faster /status, the poster names, and the media of the Reddit posts
 
-This is zip 31 (the changed files against zip 30). **It changes parts of Round 12**: see the note at the top of Round 12.
+This is zip 32: **all the files that changed against zip 30**, so it replaces zip 31 (it has everything that zip 31 had, and what you asked after it: items 6 to 16 below). **It changes parts of Round 12**: see the note at the top of Round 12.
 
 What you asked, in the order of your messages:
 
@@ -3887,27 +3889,42 @@ What you asked, in the order of your messages:
    5 to 8 seconds while the other commands answer in 2.
 5. (Nov 22) The poster name "𝙼𝙾𝙽𝙺𝙴𝚈 .D ʟᴜғғʏ ツ": show a character if the poster can draw it, otherwise leave it out completely (the
    ツ was spelled out), and where is the F of LUFFY?
+6. (Nov 26, after zip 31 was sent) No #Reddit line in the post: removed.
+7. (Nov 26) /status: the wanted poster is cut at the top and bottom in a private chat (screenshot) and fine in groups: "mind explaining?".
+   (Nov 27) "I see, then try if anything is possible to make it display correctly even with the daily reward quote."
+8. (Nov 26) A Reddit post with 5 pictures: the bot sent 4. (Nov 27) A post with 2 pictures was sent with no media at all, and the log
+   has `HTTP Error 404` for each of its pictures.
+9. (Nov 26) A post that shares a YouTube link, which Reddit shows as a video: the bot sent the link. Download the video and upload it instead.
+10. (Nov 26) A "GIF" on Reddit that the bot sent as a video: send it as a GIF.
+11. (Nov 26) A screen recording that is stuck after a few seconds. And the subtitles must be hard (written on the picture), not soft.
+12. (Nov 26) The pictures and videos are not shown whole in the message, only when they are opened, so the text of a subtitle can't be read.
+13. (Nov 26) The button with the link of the post had the colour `success`: you only said primary and danger.
+14. (Nov 26) The tag of the post (its flair) below the title, if Reddit gives it; as a button like the New and Beta ones of your video, with
+    the name of the tag (Discussion); pressing it says "this is a discussion post"; any of primary, success and danger, never colourless.
+15. (Nov 26) A video of 1 minute 12 seconds that the bot uploaded with only 4 seconds.
+16. (Nov 27) "Why didn't these errors come in my error log chat?"
 
 ### What a post looks like now
 
 ```
 # **Title of the post**              heading 1, bold, not a link
 
-[ picture / video / GIF ]            several of them: one slideshow that you slide through
-                                     (all under Telegram's spoiler when the Reddit post has one)
+[ Discussion ]                       the flair of the post, if it has one (see 14): a small coloured button.
+                                     Tapping it says "this is a discussion post" at the top of the chat
+
+[ picture / video / GIF ]            each one whole, one under the other (see 12); all under Telegram's spoiler
+                                     when the Reddit post has one
 
 > Show Description                   a block that opens and closes; it arrives closed. The description is
                                      inside it, formatted like on Reddit (see 3)
 
-#Reddit
-
-          [ Reddit Post Link ]       centred, opens the post on Reddit; its colour changes with every post
+          [ Reddit Post Link ]       centred, opens the post on Reddit; primary or danger, changing with every post
 ```
 
-- No quote, no subreddit name, no username: it is not a quote, so there is no author.
-- A post without a description has no "Show Description" block. A post without media is title, block, #Reddit and button.
+- No quote, no subreddit name, no username: it is not a quote, so there is no author. No #Reddit line either (Round 12 had it).
+- A post without a description has no "Show Description" block. A post without media is title, block and button.
 - A post that only shares a page (a link post) has the address of the page between the media and the block, not inside the block,
-  where it would be hidden.
+  where it would be hidden. When it shares a video that the bot downloaded (see 11) the video is in the message and the address is not.
 - A post with a spoiler: its media, its description and the address of its page are under Telegram's spoiler. The title is not.
 - The button says **Reddit Post Link** (it said "Reddit post link").
 
@@ -3950,7 +3967,7 @@ policy is changed so that one timeout does not lose a post:
 ### 3. "Show Description" and the 32,768 characters (`reddit_markdown_utils.py`, `reddit_post_utils.py`, `rich_message_utils.py`)
 
 - A message can have 32,768 characters and the description gets what the rest of the message leaves of them (title, page address,
-  #Reddit, the button and a reserve of 500 take some). `REDDIT_POST_MAX_DESCRIPTION_LENGTH` is 32768 now (it was 3000); a smaller
+  the button and a reserve of 500 take some). `REDDIT_POST_MAX_DESCRIPTION_LENGTH` is 32768 now (it was 3000); a smaller
   number cuts the descriptions shorter. A description that does not fit keeps what comes first, the block that does not fit is cut at the end of
   a word, what comes after it is left out, and a "…" says that it was cut.
   I could not send to Telegram from here, so I do not know whether it takes every message of that size: that is what the versions
@@ -3967,9 +3984,7 @@ policy is changed so that one timeout does not lose a post:
 - **A guard:** if the converter raises an error with any text, the log says `Could not format the description of reddit post <url>`
   and the description is sent as plain paragraphs (under the spoiler if the post has one), so a strange text does not stop the post.
 
-The colour of the button (`REDDIT_POST_BUTTON_STYLES`, `primary|danger|success`): every post has the next colour of the setting, by
-the number of posts that were remembered (so it goes on after a restart), and never the colour of the post before. A single colour
-in the setting makes all of them that colour; a setting with none of the three colours is logged as an ERROR and all three are used.
+The colour of the button with the link: see 13.
 
 ### 4. cryptg, uvloop and FastTelethon (`speedups.py`, `fast_telethon.py`, `runtime.py`, `main.py`, `Environment.py`)
 
@@ -4024,60 +4039,249 @@ I could not time /status on your server. What I found by reading the code and wh
   that has small capitals of its own. Names in other scripts are still transliterated as they were.
 - Tell me if you want other scripts (Arabic, Hebrew, Thai, Devanagari...) treated like ツ, or the pure East Asian names left out as well.
 
+### 7. /status in a private chat: why the poster was cut, and why groups were fine (`phrases_en.py`, `phrases_fa.py`)
+
+What you saw: in a private chat the wanted poster of /status had its top and bottom cut off, in a group it was whole.
+
+Why, as far as I can tell (I can't open Telegram from here: this is how your screenshots read, and what the code puts under the poster,
+not something I measured): when a user has a daily reward, the caption under the poster ends with a quote about it, and it was **one
+long line**. Telegram makes a message with a picture as wide as the widest line of its text, and when that line is wider than the
+poster it stretches the poster to the width of the message; the height stays the same, so the top and the bottom are cut. A private
+chat has room for the line to be that long; the bubbles of a group are narrower, so the line was wrapped inside the width of the
+poster and nothing was stretched. That is why groups looked right.
+
+What is changed: the quote is written in **short lines** (4 in English, 5 in Persian; none has more than 30 characters, and the poster
+fits about 33 characters of that text), so no line is wider than the poster whatever the width of the chat. It is still one quote with the same
+words. `/reward` is in it once and never at the start of a line (every Persian line starts with a Persian word, so Telegram lays it out right
+to left). Nothing else of the caption is changed.
+
+Tested with the real markdown conversion and a real /status in a private chat with a real poster (the caption that Telegram gets has the quote in
+lines of 30 characters or fewer, and after the reward was taken it has no quote). **Not verified: how it looks in the Telegram apps.** If a poster
+is still cut with some other caption, send me the screenshot and the rank of that user: it would be another long line.
+
+### 8. Pictures that are not where Reddit says (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`)
+
+What your logs showed: `Could not download https://i.redd.it/<id>.jpg - urllib: HTTP Error 404` and then "sent without it: the photo is gone",
+first for the 5th picture of a post (4 of 5 were sent), then for both pictures of the Sanji post (none was sent).
+
+What the code did: for a gallery Reddit says what each picture is (`image/jpg`...) and gives an address in its own preview host
+(`preview.redd.it/...`, with a signature), but not where the file is. The bot made up `https://i.redd.it/<id>.<extension of the type>` and
+that was the only place it looked at: a 404 there meant "the picture is gone", and the picture was left out. **I can't reach Reddit from
+here, so I can't tell why that file is a 404 for your two posts**; what I know is that Reddit's own data has other places for the same
+picture, and the bot did not try any of them.
+
+What it does now: every picture has up to 8 places (`MAX_MEDIA_CANDIDATES`), tried in this order until one has it:
+
+1. `i.redd.it/<id>` with the extension of the signed address that Reddit gives, then with the one of the type that Reddit says;
+2. the signed address itself (it has the picture whatever its file is called);
+3. `i.redd.it/<id>` with `jpg`, `png`, `jpeg` and `webp`;
+4. the smaller copies that Reddit made of the picture, the biggest first.
+
+A picture that a link post shares (i.redd.it, i.imgur.com) has the previews that Reddit made of it as its other places, and a GIF has its
+file and the video that Reddit made of it (see 10). When a picture is got from another place the log says `... was got from another
+address, ...`.
+
+- A picture is left out only when it is gone or not usable in **every** place (400, 403, 404, 410, not a picture, too big even made smaller).
+  The post is sent without it, and the reason of each place is in the log and in the error chat (see 15).
+- A place that fails for a reason that can go away (the network, Reddit not answering, 429, 5xx) does not mean "gone": the post is tried
+  again in the next run, up to `MAX_MEDIA_FAILURES_PER_POST = 3` times, and only then sent without that media.
+
+### 9. Videos that were cut, and hard subtitles (`image_fetch.py`, `reddit_media_utils.py`, `reddit_service.py`, `Environment.py`)
+
+**The 1:12 video that had 4 seconds, and the recording that was stuck.** I found three ways for a video to come out shorter than it is,
+and closed each of them. I can't tell from here which of them happened to your two videos, only that each one gives exactly what you described:
+
+1. **The host closes the connection before it has sent the whole file.** Python's `urllib` says nothing about it (the read just ends),
+   so the cut file was taken for a complete one, and its header says the length of the whole video: Telegram shows "1:12" and plays
+   4 seconds. `image_fetch.py` now compares what was received with what the host said it would send (`Content-Length`); if it is less it
+   asks for the rest with a `Range` request (up to `MAX_RESUMES = 3` times), and if the rest can't be got the download fails
+   (`IncompleteDownloadError`), which is a failure that can go away: the post is tried again in the next run. This is in the download that
+   every file of the bot goes through, not only the Reddit ones. (It covers the ways that download with Python: the files of the video
+   and the picture alone. The playlist is read by ffmpeg itself: that is 2 and 3.)
+2. **ffmpeg leaves out a piece of a playlist that it can't get**, and makes the video without it (a picture that stops while the sound goes
+   on, or the other way round), saying only "Failed to open segment" as a warning, with a normal exit. `run_ffmpeg` now fails when it sees
+   that warning, so the bot goes on to the next way: the playlist, then the files of the video (picture, sound and captions as separate
+   files), then the picture alone (no sound, no subtitles; the error chat is told).
+3. **A last check of every video that is put together**: `check_video_length` measures how long the picture and the sound really last
+   (ffmpeg reads the stream to its end without decoding it, under a second) and refuses a video whose picture or sound is shorter than 90 %
+   of what Reddit says, less a margin of up to 2 seconds. A refused video is a failure that can go away, like 1.
+
+A video that fails 3 times (`MAX_MEDIA_FAILURES_PER_POST`) is left out of the post, and the error chat says why (15).
+
+**Hard subtitles** (`REDDIT_VIDEO_HARD_SUBTITLES`, True):
+
+- The subtitles that Reddit gives the video (the English ones if there are, otherwise the default ones, otherwise the first) are read by ffmpeg,
+  made into a script with the style of the bot (the font of the posters, white letters with a black edge, at the bottom in the middle, sized by the
+  shorter side of the picture) and **written on the picture**. The soft subtitle track that Round 12 added is not added any more.
+- Writing them means encoding the picture again (libx264, `veryfast`, crf 23, with a top for the bitrate so that the file fits in the 48 MiB that
+  Telegram takes). A video without subtitles is still only copied, in seconds.
+- So that a small host does not get stuck: only videos of up to **240 seconds** get their subtitles written (`BURN_IN_MAX_SECONDS`); of a video
+  that has subtitles only the qualities of up to 1280x720 are used; ffmpeg may take up to 420 seconds (`BURN_IN_TIMEOUT_SECONDS`). A longer
+  video is sent without subtitles. If writing them fails or takes too long, the video is made again without them, and the error chat says
+  `no subtitles: ...`.
+- `REDDIT_VIDEO_HARD_SUBTITLES=False` sends every video without subtitles (and without encoding).
+- The letters come from the fonts of the bot (`assets/fonts`: the one of the posters, and the Arabic and Devanagari ones); ffmpeg is told to use
+  no other, so it does not depend on the fonts of the host. Letters that none of them has (Japanese, for example) would probably show as boxes:
+  **not tested**.
+- It works with the ffmpeg of the system and with the one of `imageio-ffmpeg` (the one the bot uses when the host has none): the media tests ran
+  with ffmpeg 6.1.1 and with 9.0.2 (the one of the package), and both have what the subtitles need (libx264 and libass).
+- **How long the encoding takes on your host I could not measure** (here it is a few seconds for a short video). If a post with a subtitled
+  video takes too long, lower the limit or turn it off.
+
+### 10. GIFs are sent as GIFs (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
+
+What Reddit calls a GIF can arrive in several forms. Zip 31 treated three of them as GIFs: a `.gif` link, a gallery picture of the type
+`AnimatedImage`, and a Reddit video that says `is_gif` (what Reddit makes of the GIFs that are uploaded to it: a video without sound). It did **not**
+treat as one:
+
+- the video that Reddit makes of a GIF that a post links to in another site (`reddit_video_preview`: imgur's .gifv, RedGIFs...), which went as a
+  normal video;
+- a gallery picture that is a GIF but is not marked `AnimatedImage` (its type is `image/gif`, or its address ends in .gif), which went as a photo;
+- and the file that was downloaded was never looked at: whether it was a GIF was decided by how its address ended, so a host that sends an mp4
+  for a .gif address, or a web page, was not noticed.
+
+I can't tell which of these your post was (I don't have its data); all of them are GIFs now.
+
+- Every form is a **GIF block**: a video without sound that has Telegram's "animated" mark and `autoplay` + `loop` in the block (that is what MTProto
+  has for what the Bot API calls an animation).
+- What a downloaded file is is decided by **its first bytes**, not by its address: a GIF is made a video without sound with ffmpeg (a GIF is heavy, and the
+  rich messages show videos; it is sent as it is if ffmpeg can't), an mp4 (what Reddit's preview host gives) is sent as it is, and anything else (a picture
+  that doesn't move, a web page of a host that blocks the bot) is "not a GIF": the next place is tried (8).
+- A GIF has its places too (8): its file, then the GIF and the video that Reddit made of it.
+- **Not verified: how the Telegram apps play it** (by itself, on a loop, or with a play button). That is the app's decision.
+
+### 11. The video of a YouTube link (and the other sites) (`reddit_media_utils.py`, `reddit_post_utils.py`, `reddit_service.py`, `requirements.txt`, `Environment.py`)
+
+- A link post that shares a video of YouTube, Streamable, Vimeo, Dailymotion, Twitch or RedGIFs, and that Reddit shows as a video (its hint is
+  `rich:video`, or its oEmbed is a video; a channel or a playlist is a link), is now sent as **the video**, not as the link. The list of sites
+  is a fixed one (`VIDEO_LINK_HOSTS`), so that the address that goes to the downloader is always one of those sites and never a page that
+  someone made.
+- **yt-dlp** downloads it. It runs as a program of its own, so that it can be killed with everything it started if it hangs. The picture is
+  asked for as H.264 and the sound as AAC, up to 720 p; if the file is bigger than the 48 MiB that Telegram takes the next try is 480 p and then
+  360 p; the three together may take 420 seconds. A video that already is H.264 + AAC is only copied; any other is encoded again. Live streams and
+  videos of more than 600 seconds are not downloaded (`EXTERNAL_VIDEO_MAX_SECONDS`).
+- **If the video can't be downloaded** (it is gone or private, too long, too big, or the site does not let the bot) the post is sent with the
+  link, as before, and the error chat says why (15). It is not tried again later: it would fail the same.
+- **YouTube answers "Sign in to confirm you're not a bot" to many servers of hosting companies.** If your host is one of them the log and the
+  error chat say so, and the bot needs one of two settings: `YTDLP_COOKIES_FILE` (the path of a file with the cookies of an account, in the
+  Netscape format that yt-dlp reads; the bot uses a copy of it) or `YTDLP_PROXY` (the address of a proxy that YouTube does not block). I did not
+  test with the real YouTube, so I can't say whether your host needs them.
+- `requirements.txt`: `yt-dlp==2026.11.23` (pinned: the sites change often, so update it when YouTube stops working), `yt-dlp-ejs==0.8.0` and
+  `deno>=2.9.8` (YouTube needs a JavaScript runtime to be read; the `deno` package brings it, about 96 MB, and it is only used for YouTube). yt-dlp
+  and yt-dlp-ejs are changed together.
+- Tested with the real yt-dlp and the real ffmpeg against a fake site of videos here (qualities, sizes, errors, the cookies and the proxy
+  reaching yt-dlp, the folder it works in being removed), and the pip packages install together in this machine (Linux x86_64, Python 3.11).
+
+### 12. The media is shown whole (`reddit_post_utils.py`, `reddit_service.py`, `Environment.py`)
+
+- My reading of your screenshots (I can't see the app): a **slideshow** shows all its pages in a box of one size, and what does not fit it is cut
+  off until the picture is opened. The bot sent a post with more than one picture or video as a slideshow.
+- Now the default is `REDDIT_POST_MEDIA_LAYOUT=stacked`: every picture, video and GIF is a block of its own, **one under the other**, each at its
+  own size. `slideshow` goes back to the old way.
+- **A post with one picture or video was never a slideshow**, so nothing is different in how its message is built: it is one block. If a single
+  picture is still cut in your Telegram, tell me which app and the size of the picture: that would be how the app draws a block, which I can't
+  see or change from here. **Not verified in the apps** either way.
+
+### 13. The colour of the button with the link (`reddit_service.py`, `Environment.py`)
+
+In zip 31 I had added `success` to the colours of this button (the default of the setting was `primary|danger|success`); you only asked for primary
+and danger. Now `REDDIT_POST_BUTTON_STYLES` is `primary|danger` by default and **`success` is ignored** if it is in the setting (a setting with neither of
+the two is logged as an ERROR and both are used). The colour still changes with every post: the next colour of the setting, by the number of posts
+that were remembered (so it goes on after a restart), and never the colour of the post before. A single colour in the setting makes all of them that
+colour.
+
+### 14. The flair of the post, as a button (`reddit_post_utils.py`, `reddit_service.py`, `manage_message.py`, `Environment.py`)
+
+- **Yes, Reddit gives it**: the flair of a post is in what the API sends (`link_flair_richtext`, in parts, or `link_flair_text`). The bot reads its text (the
+  emojis that a subreddit puts in it, written `:name:`, are left out). A post without a flair has no button.
+- It is the first thing under the title: a **small coloured button inside the message**, with the flair as its text (cut at 40 characters), like the New
+  and Beta buttons of your video. Its colour is one of `REDDIT_POST_FLAIR_STYLES` (`primary|danger|success` by default), chosen at random for each post,
+  and **never colourless** (a setting with none of the three is logged as an ERROR and all three are used).
+- **When it is tapped** the bot answers at once with a short message at the top of the chat, "this is a discussion post" (the flair in lower case; "this is a
+  post with a flair" if the text is empty), which goes away by itself, like the "New function - enjoy" of the menus (it is not an alert you have to close).
+- The button carries `rflair:<flair>` (cut at 64 bytes, which is what a button can have, never in the middle of a letter), so **nothing is kept**: it works after
+  a restart, in any chat where the message is, for anyone. `manage_callback` answers it before the bot looks at users, groups or the database, so it can't
+  be confused with a screen of the bot. Posts sent before this zip have no flair button.
+- **Not verified: that Telegram takes a button with data between the blocks of a rich message** (the other button of the message is a link; this is the first
+  one that the bot has to answer), how the button looks, and the message when it is tapped.
+
+### 15. Why these errors did not reach the error chat (`reddit_service.py`)
+
+The pictures that could not be downloaded were **warnings** in the log, and the post was still sent (without them). Nothing raised an error, and the error
+chat only gets errors: that is why the 404s were in your log and never in the chat.
+
+Now, when a post is sent with something left out (a picture or a video that could not be got, the subtitles of a video, the link instead of the video of
+YouTube) the bot sends **one message** to the error chat for that post, the same `report_error` that the other errors use:
+`Reddit post <short link> is sent with problems with its media:` and a line for each one, such as `photo 5 of 5 (<address without its query>): <what each place
+said>`, `video: no subtitles: ...`. The same post is not reported again for 24 hours (`REPORT_MEDIA_PROBLEMS_EVERY_SECONDS`), because it can be tried again
+in the next run, and a failure to report never stops the post. Tested with a fake bot; **not with your real error chat**.
+
 ### Files
 
 | File | What |
 |---|---|
-| `src/tg_compat/rich.py` (new) | Blocks -> Telethon TL, upload and sending of a rich message, the Telethon version check |
+| `src/tg_compat/rich.py` (new) | Blocks -> Telethon TL, upload and sending of a rich message, the Telethon version check, GIF blocks |
 | `src/tg_compat/fast_telethon.py` (new) | FastTelethon: the upload of the gist, with the fallbacks |
 | `src/tg_compat/speedups.py` (new) | uvloop (`run`) and the startup line about the loop, cryptg and the uploads |
 | `src/utils/profile_photo_cache.py` (new) | The profile photos kept on disk |
 | `src/tg_compat/runtime.py`, `_bot.py`, `_types.py` | FastTelegramClient in use; sending of rich messages; the photo id and the direct download of a profile photo |
-| `main.py`, `resources/Environment.py`, `requirements.txt` | uvloop, the new settings, Telethon 1.45+, cryptg, uvloop |
-| `src/service/reddit_service.py` | The ladder, the timeouts, the colour of the button, the description limit |
-| `src/utils/reddit_post_utils.py`, `reddit_markdown_utils.py`, `rich_message_utils.py`, `reddit_media_utils.py` | The layout, the converter, the blocks and the 32,768 limit, `probe_video` |
+| `main.py`, `resources/Environment.py`, `requirements.txt` | uvloop, the new settings, Telethon 1.45+, cryptg, uvloop, yt-dlp, yt-dlp-ejs, deno |
+| `src/service/reddit_service.py` | The ladder, the timeouts, the colours of the buttons, the description limit, the media policy (places, tries, hard subtitles, YouTube), the layout, the report to the error chat |
+| `src/utils/reddit_post_utils.py`, `reddit_markdown_utils.py`, `rich_message_utils.py` | The layout, the converter, the blocks and the 32,768 limit, the flair button, the places of the pictures, the GIFs and the videos of other sites |
+| `src/utils/reddit_media_utils.py` | `probe_video`, hard subtitles, the real length of a video, the places of a picture, GIFs by their first bytes, yt-dlp videos |
+| `src/utils/image_fetch.py` | A download that stops early is noticed, and the rest of the file is asked for |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | The daily-reward quote of /status in short lines |
+| `src/chat/manage_message.py` | The tap on the flair button is answered first |
 | `src/service/bounty_poster_service.py`, `src/chat/common/screens/screen_status.py`, `src/service/user_service.py` | Poster names, the style decided on the thread of the update, the timing lines, the photo from the cache |
 
 New settings (all optional): `ENABLE_FAST_UPLOAD` (True), `FAST_UPLOAD_MAX_CONNECTIONS` (20), `ENABLE_UVLOOP` (True),
-`PROFILE_PHOTO_CACHE_SIZE` (200), `REDDIT_POST_BUTTON_STYLES` (`primary|danger|success`). Changed default:
-`REDDIT_POST_MAX_DESCRIPTION_LENGTH` 3000 -> 32768. Removed: `TELEGRAM_BOT_API_URL`.
+`PROFILE_PHOTO_CACHE_SIZE` (200), `REDDIT_POST_BUTTON_STYLES` (`primary|danger`), `REDDIT_POST_FLAIR_STYLES` (`primary|danger|success`),
+`REDDIT_POST_MEDIA_LAYOUT` (`stacked`), `REDDIT_VIDEO_HARD_SUBTITLES` (True), `YTDLP_COOKIES_FILE` and `YTDLP_PROXY` (both empty).
+Changed default: `REDDIT_POST_MAX_DESCRIPTION_LENGTH` 3000 -> 32768. Removed: `TELEGRAM_BOT_API_URL`.
 
-**Deploy:** `pip install -r requirements.txt` (Telethon 1.45+, cryptg, uvloop). For `python:3.11-slim` of the Dockerfile pip has ready-made wheels of
-cryptg and uvloop (checked for x86_64 and aarch64), so nothing has to be compiled.
+**Deploy:** `pip install -r requirements.txt` (Telethon 1.45+, cryptg, uvloop, yt-dlp, yt-dlp-ejs, deno). For `python:3.11-slim` of the Dockerfile pip has ready-made
+wheels of cryptg and uvloop (checked for x86_64 and aarch64), so nothing has to be compiled. yt-dlp and yt-dlp-ejs are plain Python; `deno` has a wheel with
+its program (installed here on x86_64). The Dockerfile has no ffmpeg of its own: the bot then uses the one that `imageio-ffmpeg` brings (tested, see 9).
 
 ### Tested
 
-Everything runs with the code of the project; only Telegram, Reddit and the clock are fake. Tests are not in the zip.
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake (ffmpeg and yt-dlp are the real ones). Tests are not in the zip.
 
-- Reddit post: the layout and the limits (177 checks), the sending ladder with a fake Telegram that fails in every way (165), the
-  conversion to Telethon's TL objects and the sending (199: the blocks are checked against the shapes of the specification, and the TL objects
-  are serialized and read back with Telethon's own code), the converter (196, and a fuzz test with fixed seeds), the posts from a link (102), the
-  media (148, with real ffmpeg).
-- /status: the poster names (171), the profile photo and its cache (79), the poster on the real code with only Telegram fake (48).
+- Reddit post: the layout and the limits (186 checks), the sending ladder and the media policy with a fake Telegram that fails in every way (287), the conversion
+  to Telethon's TL objects and the sending (199: the blocks are checked against the shapes of the specification, and the TL objects are serialized and read
+  back with Telethon's own code), the converter (196, and a fuzz test with fixed seeds), the posts from a link (102), the whole send of a post with real files
+  (114), the downloads (27), the media with real ffmpeg, the real yt-dlp and a fake v.redd.it and a fake site of videos (154 + 368: cut files, the playlist
+  with a piece that is missing, the subtitles on the picture, the 5th picture that is a 404, GIFs, the video of a link).
+- /status: the poster names (171), the profile photo and its cache (79), the poster on the real code with only Telegram fake (48), the caption under the poster (26).
 - FastTelethon and the speed-ups: 52 + 151 with a fake Telegram, and 68 + 68 (asyncio and uvloop) against Telethon's **real**
   `MTProtoSender` and a fake Telegram that speaks real encrypted MTProto packets, in memory.
-- Older suites (rounds 8 to 11, group settings, bot rights, Pirate King, smoke test): all pass. **2388 checks in the last full run, 0 failed.**
-- The suites that touch Telethon (rich 199, service 165, links 102, photo 79, speed-ups 52, FastTelethon 151, loopback 68 + 68) were run again with
+- Older suites (rounds 8 to 11, group settings, bot rights, Pirate King, smoke test): all pass. **3060 checks in the last full run (25 suites), 0 failed.**
+- The suites that touch Telethon (rich 199, service 287, links 102, photo 79, speed-ups 52, FastTelethon 151, loopback 68 + 68) were run again with
   **Telethon 1.46.0** in front of 1.45.0: all pass.
-- **Mutation checks:** I broke the code on purpose (in a copy) in 128 places and the tests must fail each time: service 25, pure 13, rich 28,
-  converter 39, links 23. All were caught. (Two of the first mutations were not: one changed nothing in the behaviour, and one
-  showed a missing test; both are dealt with.)
+- **Mutation checks:** I broke the code on purpose (in a copy) in 435 places and the tests must fail each time: all were caught. Two more changes of
+  that kind do not change what the code does (the name of a temporary file that is renamed at once, and a test that is repeated by the next line of code), and
+  are written down as such. The last formatting pass changed the text of 3 of the places, which were run again: caught. That pass left the code the
+  same (the syntax tree is identical in the 4 files it touched).
 - The 191 screens of the crawl, before and after: the same texts, buttons, colours and errors (the same 2 screens fail in both, because of the
-  data of the test), except one line of a screen that says "0 seconds" or "1 second" by the time of the run.
-- black: it reports nothing in the new code (the only hunks it reports are ones that zip 30 already had); pyflakes: nothing new; the files
-  compile with Python 3.11, 3.12 and 3.13.
+  data of the test), except the daily-reward quote of /status, which is in short lines, and one line of a screen that says "0 seconds" or "1 second" by the
+  time of the run.
+- black: it reports nothing in the new code (the only hunks it reports are ones that zip 30 already had; the black of this machine is not the one of the
+  project, so only the files that were clean are reformatted); pyflakes: nothing new; the files compile with Python 3.11, 3.12 and 3.13.
 
 ### What I could not verify
 
 - **Nothing was sent to the real Telegram.** That the rich message in the form of Telethon's TL objects is accepted (with the block that closes, the
-  slideshow, the spoilers, the coloured button, and a message of 32,768 characters), and how it looks, is not checked. The two shorter versions and the old
-  form are for what Telegram refuses; the log says which one was used (`Telegram did not take the rich message ...`).
+  stacked media, the GIF blocks, the spoilers, the coloured buttons, **the button with data of the flair**, and a message of 32,768 characters), and how it looks
+  (the poster of /status in a private chat, the media shown whole, the flair button and the message when it is tapped, a GIF), is not checked. The two shorter
+  versions and the old form are for what Telegram refuses; the log says which one was used (`Telegram did not take the rich message ...`).
 - **FastTelethon with Telegram's real data centres** (the connections that Telegram takes for a bot, and its flood waits for 20 of them). If you see
   flood waits in the log on big uploads, put `FAST_UPLOAD_MAX_CONNECTIONS` lower. A poster or a picture never opens a new connection.
 - **How fast /status is on your host**, and what uvloop and cryptg add: not measured. Send the two timing lines if it is still slow.
-- **Reddit:** there is no network from here, so the posts, the galleries, the videos with sound and subtitles, and the spoilers were tested with fake
-  Reddit data (and real ffmpeg for the videos).
-- The Render build itself: the wheels of cryptg and uvloop for Python 3.11 exist, but the Dockerfile was not built.
+- **Reddit:** there is no network from here, so the posts, the galleries, the 404s, the videos with sound and subtitles, and the spoilers were tested with fake
+  Reddit data. **I can't tell why the files of your two posts were a 404**; the bot now tries every other place that Reddit gives.
+- **YouTube:** not tested for real. If it asks the bot to sign in, set `YTDLP_COOKIES_FILE` or `YTDLP_PROXY` (11).
+- **How long the hard subtitles take to encode on your host**, and the letters that the fonts of the bot don't have (9).
+- The Render build itself: the Dockerfile was not built (the wheels of cryptg, uvloop and deno for Python 3.11 exist).
 
 ## Known limitations / things worth knowing
 

@@ -55,6 +55,9 @@ REQUEST_TIMEOUT_SECONDS = 120
 # for a random_id: if the first one got to it and only the answer was lost, nothing is repeated
 SEND_ATTEMPTS = 2
 
+# The most bytes that the data of a button can have (what Telegram sends to the bot when it is tapped)
+MAX_CALLBACK_DATA_BYTES = 64
+
 # What a RichText is: a plain string, a list of RichText, or a dict with a "type" (bold, url...)
 RichText = str | list | dict
 
@@ -98,6 +101,8 @@ _REQUIRED_TYPES = (
     "PageButton",
     "RichButtonStyle",
     "InlineButtonTypeUrl",
+    "InlineButtonTypeCallback",
+    "TextButton",
     "PageCaption",
     "TextSpoiler",
 )
@@ -196,7 +201,7 @@ def to_rich_text(text: RichText | None) -> types.TypeRichText:
     """
     Turn a text of a block into the RichText of MTProto
     :param text: A string, a list of texts, or a dict with a type (bold, italic, strikethrough,
-    code, spoiler, superscript, or url, which also has the address)
+    code, spoiler, superscript, url, which also has the address, or button, which has a button)
     :return: The RichText. TextEmpty if there is nothing in the text
     :raises BadRequest: If the text is not one that is known
     """
@@ -215,11 +220,14 @@ def to_rich_text(text: RichText | None) -> types.TypeRichText:
         return parts[0] if len(parts) == 1 else types.TextConcat(parts)
 
     if isinstance(text, dict):
+        kind = text.get("type")
+        if kind == "button":  # (what it says is in the button, which is not a text with a "text")
+            return _get_text_button(text.get("button") or {})
+
         inner = to_rich_text(text.get("text"))
         if isinstance(inner, types.TextEmpty):
             return inner
 
-        kind = text.get("type")
         if kind == "url":
             return types.TextUrl(text=inner, url=text["url"], webpage_id=0)
         styles = _get_text_styles()
@@ -229,6 +237,37 @@ def to_rich_text(text: RichText | None) -> types.TypeRichText:
         raise BadRequest(f"Unknown type of rich text: {kind}")
 
     raise BadRequest(f"Unknown rich text: {type(text).__name__}")
+
+
+def _get_text_button(button: dict) -> types.TextButton:
+    """
+    Get a button that is inside a text (like the small "new" and "beta" ones of a menu)
+    :param button: The button: its text, its colour (style) and what happens when it is tapped. Only
+    the one that calls the bot (callback_data, 1 to 64 bytes) and the one that opens a link (url)
+    are known
+    :return: The button
+    :raises BadRequest: If it has no text, or no known thing to do, or data that Telegram would not take
+    """
+
+    label = to_rich_text(button.get("text"))
+    if isinstance(label, types.TextEmpty):
+        raise BadRequest("A button inside a text has no text")
+
+    if button.get("callback_data") is not None:
+        data = str(button["callback_data"]).encode("utf-8")
+        if not 1 <= len(data) <= MAX_CALLBACK_DATA_BYTES:
+            raise BadRequest(
+                f"The data of a button must have 1 to {MAX_CALLBACK_DATA_BYTES} bytes, not {len(data)}"
+            )
+        button_type: types.TypeInlineButtonType = types.InlineButtonTypeCallback(data=data)
+    elif button.get("url"):
+        button_type = types.InlineButtonTypeUrl(url=button["url"])
+    else:
+        raise BadRequest("A button inside a text has nothing to do (no callback_data and no url)")
+
+    return types.TextButton(
+        text=label, type=button_type, style=_get_button_style(button.get("style"))
+    )
 
 
 def _get_caption(block: dict) -> types.PageCaption:

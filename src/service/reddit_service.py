@@ -8,15 +8,21 @@ subreddit of the timer is the first to be looked at, then the other of the two m
 none of them has a post that is new, r/OnePiecePowerScaling and r/onepiecetheories (in a random
 order, REDDIT_FALLBACK_SUBREDDITS), so that there is a post at the time of the timer.
 
-A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the
-media, the description in a block that opens with "Show Description" (as long as the message can
-have it: 32,768 characters), #Reddit and a button with the link of the post, whose colour is not
-the same in every post (REDDIT_POST_BUTTON_STYLES). It goes through
+A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the flair
+of the post as a small button (REDDIT_POST_FLAIR_STYLES), the media (each of them whole, one under the
+other: REDDIT_POST_MEDIA_LAYOUT), the description in a block that opens with "Show Description" (as
+long as the message can have it: 32,768 characters) and a button with the link of the post, whose
+colour is not the same in every post (REDDIT_POST_BUTTON_STYLES: primary and danger). It goes through
 Telethon (MTProto) like every other message of the bot, with context.bot.send_rich_message, and
 with all of its media uploaded from files: the pictures and the GIFs are downloaded here (a picture
-is made smaller if it is too big), and the videos are put together here with their sound and
-subtitles (reddit_media_utils.py), because the file that the post has for the video is the picture
-alone.
+is made smaller if it is too big, and every place where it can be is tried before it is given up
+on), the videos are put together here with their sound and their subtitles written on the picture
+(reddit_media_utils.py), because the file that the post has for the video is the picture alone, and
+the video that a post shares from YouTube and other sites is downloaded and sent instead of the link.
+
+The media that a post is sent without (it is gone, or can't be downloaded) is not a reason to not send
+it, and it is not lost without a word either: the error chat is told, once for each post, what was
+left out and why, and it is in the log.
 
 If Telegram doesn't take the rich message (a block it doesn't know, a Telethon that is too old for
 them) the post is sent as the bot has always sent them, with one media and a caption, and it is
@@ -29,10 +35,12 @@ reply to the message with the link, the same way (see manage_message_links).
 """
 
 import asyncio
+import functools
 import logging
 import os
 import random
 import re
+import time
 from dataclasses import dataclass
 
 import asyncpraw
@@ -58,11 +66,13 @@ from src.service.message_service import (
     full_media_send,
     full_message_send,
 )
+from src.utils.image_fetch import describe_error
 from src.utils.reddit_media_utils import (
     MAX_VIDEO_BYTES,
     RedditMediaError,
     RedditMediaUnavailableError,
     download_animation,
+    download_external_video,
     download_photo,
     prepare_reddit_video,
     probe_video,
@@ -93,6 +103,18 @@ MAX_TELEGRAM_FAILURES_PER_RUN = 2
 # if it is not tried again), and then it is remembered as seen, so that a post that makes Telegram
 # fail is not what every run starts with
 MAX_TIMEOUTS_PER_POST = 2
+
+# How many times the media of a post may fail for a reason that goes away by itself (reddit or the
+# network are failing) before the post is sent without it: the first times it is tried again in the next
+# run, so that it is not sent without the video that it would have if it was tried a little later
+MAX_MEDIA_FAILURES_PER_POST = 3
+
+# The error chat is told once per this many seconds, for each post, what the post was sent without
+REPORT_MEDIA_PROBLEMS_EVERY_SECONDS = 24 * 60 * 60
+
+# The colours that the button with the link of a post can have (the setting may name others, and they
+# are left out)
+LINK_BUTTON_STYLES = ("primary", "danger")
 
 # How many of the hot posts of a subreddit are looked at
 HOT_POSTS_LIMIT = 10
@@ -152,8 +174,14 @@ class _MediaPlan:
 
     @property
     def needs_download(self) -> bool:
-        """If it is a picture or a GIF that is still to be downloaded (the videos are files)"""
-        return not self.is_dropped and self.path is None
+        """If it is a picture or a GIF that is still to be downloaded (a video is got as a file
+        before that, the ones of reddit and the ones of other sites)"""
+        return (
+            not self.is_dropped
+            and self.path is None
+            and self.item.video is None
+            and not self.item.is_external
+        )
 
 
 async def manage(context: ContextTypes.DEFAULT_TYPE, subreddit_name: str) -> None:
@@ -292,21 +320,21 @@ def _get_max_description_length() -> int:
 
 def _get_button_styles() -> list[str]:
     """
-    Get the colours that the button of a post has, one after the other
-    :return: The colours of the setting that a button can have (primary, danger, success), or all
-    of them if the setting has none
+    Get the colours that the button with the link of a post has, one after the other
+    :return: The colours of the setting that this button can have (primary and danger: it is never
+    success), or both of them if the setting has none
     """
 
     styles = [style.strip().lower() for style in Env.REDDIT_POST_BUTTON_STYLES.get_list()]
-    valid_styles = [style for style in styles if style in BUTTON_STYLES]
+    valid_styles = [style for style in styles if style in LINK_BUTTON_STYLES]
 
     if not valid_styles:
         logging.error(
             "REDDIT_POST_BUTTON_STYLES has no colour of "
-            + ", ".join(BUTTON_STYLES)
+            + ", ".join(LINK_BUTTON_STYLES)
             + ", using all of them"
         )
-        return list(BUTTON_STYLES)
+        return list(LINK_BUTTON_STYLES)
 
     return valid_styles
 
@@ -339,6 +367,43 @@ def _get_button_style() -> str:
 
     _last_button_style = styles[index]
     return _last_button_style
+
+
+def _get_flair_style() -> str:
+    """
+    Get the colour of the button of the flair of the next post: one of the setting, at random. The
+    button of a flair is never without colour (it would not be the small coloured button of a menu)
+    :return: The colour
+    """
+
+    styles = [style.strip().lower() for style in Env.REDDIT_POST_FLAIR_STYLES.get_list()]
+    valid_styles = [style for style in styles if style in BUTTON_STYLES]
+
+    if not valid_styles:
+        logging.error(
+            "REDDIT_POST_FLAIR_STYLES has no colour of "
+            + ", ".join(BUTTON_STYLES)
+            + ", using all of them"
+        )
+        valid_styles = list(BUTTON_STYLES)
+
+    return random.choice(valid_styles)
+
+
+def _should_stack_media() -> bool:
+    """
+    Check how the media of a post that has more than one is shown
+    :return: True to put them one under the other (each of them whole), False for a slideshow
+    """
+
+    layout = (Env.REDDIT_POST_MEDIA_LAYOUT.get() or "").strip().lower()
+    if layout == "slideshow":
+        return False
+
+    if layout not in ("", "stacked"):
+        logging.error("REDDIT_POST_MEDIA_LAYOUT is not stacked or slideshow, using stacked")
+
+    return True
 
 
 async def _send_post_of_subreddit(
@@ -475,6 +540,7 @@ async def _send_submission(
         return False
 
     _timeouts.pop(short_link, None)
+    _media_failures.pop(short_link, None)
     _remember_post(short_link, message_id)
     return True
 
@@ -561,11 +627,13 @@ async def _send_post(
 
     plans = [_MediaPlan(item) for item in post.media]
     temp_paths: list[str] = []
+    problems: list[str] = []
 
     try:
-        await _prepare_videos(plans, temp_paths)
-        await _download_media(plans, temp_paths)
+        await _prepare_videos(post, plans, temp_paths, problems)
+        await _download_media(post, plans, temp_paths, problems)
         await _probe_media(plans)
+        await _report_media_problems(context, post, problems)
 
         try:
             return await _send_rich_message(context, destination, post, plans)
@@ -586,62 +654,255 @@ async def _send_post(
                 logging.warning("Error deleting temporary file {}".format(temp_path))
 
 
-async def _prepare_videos(plans: list[_MediaPlan], temp_paths: list[str]) -> None:
+# The media of the posts that could not be got for a reason that goes away by itself, and how many
+# times it happened to each post (only while the bot runs)
+_media_failures: dict[str, int] = {}
+
+# The posts whose problems with their media were told to the error chat, and when (only while the bot
+# runs)
+_reported_media_problems: dict[str, float] = {}
+
+
+def _count_media_failure(short_link: str) -> bool:
     """
-    Put together the videos of a post, with their sound and subtitles. Downloaded in a thread, so
-    that the bot doesn't stand still while reddit is slow
-    :param plans: The media of the post
-    :param temp_paths: The temporary files, to which the ones of the videos are added
-    :return: None
-    :raises _TransientMediaError: If a video can't be got for now
+    Count a time that the media of a post could not be got for now (reddit or the network are
+    failing)
+    :param short_link: The link of the post
+    :return: True if the post is to be tried again later. False if it failed MAX_MEDIA_FAILURES_PER_POST
+    times: it is sent without that media
     """
 
+    if len(_media_failures) > REMEMBERED_POSTS:
+        _media_failures.clear()
+
+    _media_failures[short_link] = _media_failures.get(short_link, 0) + 1
+    if _media_failures[short_link] >= MAX_MEDIA_FAILURES_PER_POST:
+        _media_failures.pop(short_link, None)
+        return False
+
+    return True
+
+
+def _get_media_name(plans: list[_MediaPlan], plan: _MediaPlan) -> str:
+    """
+    Get how a media of a post is called in the logs and the reports
+    :param plans: The media of the post
+    :param plan: The media
+    :return: Its kind, and its place among the media of the post if there is more than one
+    """
+
+    kind = {PHOTO: "photo", VIDEO: "video", ANIMATION: "GIF"}.get(plan.item.kind, "media")
+    if len(plans) == 1:
+        return kind
+
+    index = next((index for index, other in enumerate(plans) if other is plan), 0)
+    return f"{kind} {index + 1} of {len(plans)}"
+
+
+def _drop_media(
+    post: RedditPost, plans: list[_MediaPlan], plan: _MediaPlan, problems: list[str], reason: str
+) -> None:
+    """
+    Leave a media out of a post: the post is sent without it
+    :param post: The post
+    :param plans: The media of the post
+    :param plan: The media
+    :param problems: What the post is sent without, to which this is added
+    :param reason: Why it is left out
+    :return: None
+    """
+
+    plan.is_dropped = True
+    problem = f"{_get_media_name(plans, plan)} ({plan.item.url.split('?', 1)[0]}): {reason}"
+    problems.append(problem)
+    logging.warning(f"Reddit post {post.short_link} is sent without a media, {problem}")
+
+
+async def _report_media_problems(
+    context: ContextTypes.DEFAULT_TYPE, post: RedditPost, problems: list[str]
+) -> None:
+    """
+    Tell the error chat what a post is sent without, and what was left out of its media (the
+    subtitles of a video...). They are warnings of the logs that nobody would see otherwise: the post
+    is sent anyway, so it is no error that reaches the chat by itself. It is one message for the
+    post, and it is not repeated for the same post (it may be tried again) for a day
+    :param context: Context of callback
+    :param post: The post
+    :param problems: What was left out, and why
+    :return: None
+    """
+
+    if not problems:
+        return
+
+    now = time.monotonic()
+    last_reported = _reported_media_problems.get(post.short_link)
+    if last_reported is not None and now - last_reported < REPORT_MEDIA_PROBLEMS_EVERY_SECONDS:
+        return
+
+    if len(_reported_media_problems) > REMEMBERED_POSTS:
+        _reported_media_problems.clear()
+    _reported_media_problems[post.short_link] = now
+
+    try:
+        await context.bot.report_error(
+            f"Reddit post {post.short_link} is sent with problems with its media:\n"
+            + "\n".join(f"- {problem}" for problem in problems)
+        )
+    except Exception:
+        # Reporting is never a reason to not send the post
+        logging.exception("Could not tell the error chat about the media of a reddit post")
+
+
+async def _prepare_videos(
+    post: RedditPost, plans: list[_MediaPlan], temp_paths: list[str], problems: list[str]
+) -> None:
+    """
+    Get the videos of a post as files: the ones of reddit put together with their sound and their
+    subtitles (written on the picture), and the one that the post shares from another site, which is
+    downloaded. Done in a thread, so that the bot doesn't stand still while reddit is slow
+    :param post: The post
+    :param plans: The media of the post
+    :param temp_paths: The temporary files, to which the ones of the videos are added
+    :param problems: What the post is sent without, and what was left out of its videos
+    :return: None
+    :raises _TransientMediaError: If a video can't be got for now, and it did not fail before as many
+    times as the post is given up on
+    """
+
+    burn_subtitles = Env.REDDIT_VIDEO_HARD_SUBTITLES.get_bool()
+
     for plan in plans:
+        if plan.item.is_external:
+            await _download_external_video(post, plans, plan, temp_paths, problems)
+            continue
+
         if plan.item.video is None:
             continue
 
         try:
             video = await asyncio.to_thread(
-                prepare_reddit_video, plan.item.video, MAX_VIDEO_BYTES, not plan.item.is_silent
+                prepare_reddit_video,
+                plan.item.video,
+                MAX_VIDEO_BYTES,
+                not plan.item.is_silent,
+                burn_subtitles,
             )
         except RedditMediaUnavailableError as e:
-            logging.warning(f"Reddit video {plan.item.url} is sent without the video: {e}")
-            plan.is_dropped = True
+            _drop_media(post, plans, plan, problems, str(e))
             continue
         except (RedditMediaError, OSError) as e:  # OSError: reddit or the network failed
-            raise _TransientMediaError(f"{type(e).__name__}: {e}") from None
+            if _count_media_failure(post.short_link):
+                raise _TransientMediaError(f"{type(e).__name__}: {e}") from None
+
+            _drop_media(
+                post,
+                plans,
+                plan,
+                problems,
+                f"it failed {MAX_MEDIA_FAILURES_PER_POST} times: {describe_error(e)}",
+            )
+            continue
 
         temp_paths.append(video.path)
         plan.path = video.path
         plan.width = video.width or plan.width
         plan.height = video.height or plan.height
         plan.duration = video.duration
+        problems.extend(f"{_get_media_name(plans, plan)}: {note}" for note in video.notes)
+        logging.info(
+            f"Reddit post {post.short_link}: video made through its {video.way}, with"
+            f"{'' if video.has_audio else 'out'} sound and {video.subtitle_count} subtitles"
+        )
 
 
-async def _download_media(plans: list[_MediaPlan], temp_paths: list[str]) -> None:
+async def _download_external_video(
+    post: RedditPost,
+    plans: list[_MediaPlan],
+    plan: _MediaPlan,
+    temp_paths: list[str],
+    problems: list[str],
+) -> None:
+    """
+    Download the video that a post shares from another site (YouTube...), to send it instead of the
+    link. If it can't be downloaded the link is what the post has, as before: it is not tried again
+    later (the site doesn't let the bot download videos from where it runs, or the video is gone, and
+    it would fail the same). Done in a thread, so that the bot doesn't stand still while it downloads
+    :param post: The post
+    :param plans: The media of the post
+    :param plan: The video
+    :param temp_paths: The temporary files, to which the one of the video is added
+    :param problems: What the post is sent without
+    :return: None
+    """
+
+    try:
+        video = await asyncio.to_thread(
+            download_external_video,
+            plan.item.url,
+            MAX_VIDEO_BYTES,
+            Env.YTDLP_COOKIES_FILE.get_or_none() or None,
+            Env.YTDLP_PROXY.get_or_none() or None,
+        )
+    except (RedditMediaError, OSError) as e:
+        _drop_media(
+            post, plans, plan, problems, f"the link is sent, the video was not downloaded ({e})"
+        )
+        return
+
+    temp_paths.append(video.path)
+    plan.path = video.path
+    plan.width = video.width or plan.width
+    plan.height = video.height or plan.height
+    plan.duration = video.duration
+    logging.info(f"Reddit post {post.short_link}: video downloaded from {plan.item.url}")
+
+
+async def _download_media(
+    post: RedditPost, plans: list[_MediaPlan], temp_paths: list[str], problems: list[str]
+) -> None:
     """
     Download the pictures and the GIFs of a post, to upload them (a picture is made smaller if it
-    is too big, and a GIF is made a video if ffmpeg can). Downloaded in a thread, so that the bot
-    doesn't stand still while reddit is slow
+    is too big, and a GIF is made a video if ffmpeg can). Every place where a media can be is tried
+    before it is given up on. Downloaded in a thread, so that the bot doesn't stand still while
+    reddit is slow
+    :param post: The post
     :param plans: The media of the post
     :param temp_paths: The temporary files, to which the ones that are downloaded are added
+    :param problems: What the post is sent without
     :return: None
-    :raises _TransientMediaError: If a media can't be got for now
+    :raises _TransientMediaError: If a media can't be got for now, and it did not fail before as many
+    times as the post is given up on
     """
 
     for plan in plans:
         if not plan.needs_download:
             continue
 
-        download = download_photo if plan.item.kind == PHOTO else download_animation
+        if plan.item.kind == PHOTO:
+            download = functools.partial(download_photo, plan.item.url, plan.item.fallback_urls)
+        else:
+            download = functools.partial(
+                download_animation, plan.item.url, MAX_VIDEO_BYTES, plan.item.fallback_urls
+            )
+
         try:
-            path = await asyncio.to_thread(download, plan.item.url)
+            path = await asyncio.to_thread(download)
         except RedditMediaUnavailableError as e:
-            logging.warning(f"Reddit media {plan.item.url} is sent without it: {e}")
-            plan.is_dropped = True
+            _drop_media(post, plans, plan, problems, str(e))
             continue
         except (RedditMediaError, OSError) as e:  # OSError: reddit or the network failed
-            raise _TransientMediaError(f"{type(e).__name__}: {e}") from None
+            if _count_media_failure(post.short_link):
+                raise _TransientMediaError(f"{type(e).__name__}: {e}") from None
+
+            _drop_media(
+                post,
+                plans,
+                plan,
+                problems,
+                f"it failed {MAX_MEDIA_FAILURES_PER_POST} times: {describe_error(e)}",
+            )
+            continue
 
         temp_paths.append(path)
         plan.path = path
@@ -708,10 +969,18 @@ async def _send_rich_message(
     # (the database is asked here, and not in the thread that builds the message)
     max_description_length = _get_max_description_length()
     button_style = _get_button_style()
+    flair_style = _get_flair_style() if post.flair else None
+    stack_media = _should_stack_media()
 
     # Reading a description that is long is work, which is not done where the bot stands still
     versions = await asyncio.to_thread(
-        build_rich_blocks_versions, post, media, max_description_length, button_style
+        build_rich_blocks_versions,
+        post,
+        media,
+        max_description_length,
+        button_style,
+        flair_style,
+        stack_media,
     )
 
     return await context.bot.send_rich_message(

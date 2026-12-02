@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import http
+import http.client
 import logging
 import os
 import re
-import shutil
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -48,9 +49,38 @@ DEAD_LINK_STATUS_CODES = {400, 404, 410}
 # Temporary problems of the server, worth asking again
 RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
 
+# How many times the rest of a file is asked for, when the host closes the connection before it has
+# sent all of it
+MAX_RESUMES = 3
+
+# How much of a download is read at a time
+COPY_CHUNK_SIZE = 64 * 1024
+
+# What can go wrong in the middle of a download, as opposed to a host that answers with an error
+_CONNECTION_ERRORS = (
+    urllib.error.URLError,
+    http.client.HTTPException,
+    ConnectionError,
+    TimeoutError,
+    ssl.SSLError,
+)
+
 
 class NotAnImageError(Exception):
     """The host answered successfully, but with something that isn't an image (e.g. a web page)."""
+
+
+class IncompleteDownloadError(urllib.error.URLError):
+    """
+    The host closed the connection before it had sent the whole file, and the rest of the file could
+    not be got. A file like that is cut: a video of it stops after a few seconds, a picture is half
+    grey. urllib doesn't say anything about it by itself
+    """
+
+    def __init__(self, received: int, expected: int):
+        super().__init__(f"the host stopped after {received} of {expected} bytes")
+        self.received = received
+        self.expected = expected
 
 
 def get_browser_headers(url: str) -> dict:
@@ -306,6 +336,134 @@ def _check_file_is_image(file_path: str) -> None:
         raise NotAnImageError(f"the host sent something that is not an image: {head[:24]!r}")
 
 
+def _get_expected_size(response) -> int | None:
+    """
+    Get how many bytes a response is going to send, if the host says it
+    :param response: The response
+    :return: The number of bytes, or None if it is not known (or it is the size of a compressed
+    file, which is not the size of what is read)
+    """
+
+    encoding = (response.headers.get("Content-Encoding") or "identity").strip().lower()
+    if encoding not in ("", "identity"):
+        return None
+
+    length = (response.headers.get("Content-Length") or "").strip()
+    return int(length) if length.isdigit() else None
+
+
+def _get_range_start(response) -> int | None:
+    """
+    Get where the part of a file that a response has starts
+    :param response: The response (of a request for a part of a file)
+    :return: The first byte of it, or None if the host does not say
+    """
+
+    match = re.match(
+        r"\s*bytes\s+(\d+)-\d+/(?:\d+|\*)", response.headers.get("Content-Range") or ""
+    )
+    return int(match.group(1)) if match else None
+
+
+def _copy_response(response, out_file) -> tuple[int, BaseException | None]:
+    """
+    Write what a response sends to a file. shutil.copyfileobj is not used because of what Python
+    does when a host closes the connection before it has sent as many bytes as it said it would:
+    it doesn't raise anything, the read just ends, and the cut file is taken as a complete one
+    :param response: The response
+    :param out_file: The file, opened to write
+    :return: (how many bytes were written, the error that ended the download, if there was one)
+    """
+
+    written = 0
+    try:
+        while True:
+            chunk = response.read(COPY_CHUNK_SIZE)
+            if not chunk:
+                return written, None
+
+            out_file.write(chunk)
+            written += len(chunk)
+    except (OSError, http.client.HTTPException) as e:
+        return written, e
+
+
+def _download_the_rest(
+    url: str, headers: dict, file_path: str, timeout: float, received: int
+) -> int | None:
+    """
+    Ask the host for the part of a file that it did not send, and add it to what was received
+    :param url: The url of the file
+    :param headers: The headers of the first request
+    :param file_path: The file, with what was received
+    :param timeout: Seconds to wait for the host in every request
+    :param received: How many bytes the file has
+    :return: How many bytes the file has now, or None if the host does not send parts of files (it
+    answers with all of the file again)
+    """
+
+    request = urllib.request.Request(url, headers={**headers, "Range": f"bytes={received}-"})
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            if response.status != 206 or _get_range_start(response) != received:
+                return None
+
+            with open(file_path, "ab") as out_file:
+                written, _ = _copy_response(response, out_file)
+
+            return received + written
+
+    except urllib.error.HTTPError as e:
+        # "The part you ask for starts after the end of the file": there is nothing more
+        if e.code == 416:
+            return received
+        raise
+
+
+def _download_with_urllib(url: str, file_path: str, timeout: float) -> None:
+    """
+    Download a file with urllib, one time. If the host closes the connection before it has sent all
+    the file, the rest of it is asked for (a few times), and if it can't be got the download fails
+    instead of leaving a cut file
+    :param url: The url of the file
+    :param file_path: Where to save it
+    :param timeout: Seconds to wait for the host in every request
+    :return: None
+    :raises IncompleteDownloadError: If the file is cut and the rest of it can't be got
+    """
+
+    headers = get_browser_headers(url)
+    request = urllib.request.Request(url, headers=headers)
+
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        expected = _get_expected_size(response)
+        with open(file_path, "wb") as out_file:
+            received, error = _copy_response(response, out_file)
+
+    # The host did not say how long the file is: all that can be known is that nothing went wrong
+    if expected is None:
+        if error is not None:
+            raise error
+        return
+
+    resumes = 0
+    while received < expected and resumes < MAX_RESUMES:
+        resumes += 1
+        try:
+            new_received = _download_the_rest(url, headers, file_path, timeout, received)
+        except _CONNECTION_ERRORS as e:
+            logging.debug(f"Asking for the rest of {url} (from byte {received}) failed: {e}")
+            break
+
+        if new_received is None or new_received <= received:
+            break
+        received = new_received
+
+    if received != expected:
+        raise IncompleteDownloadError(received, expected)
+
+
 def _fetch_with_urllib(url: str, file_path: str, timeout: float, attempts: int = 3) -> None:
     """
     Download a file with urllib, sending the headers of a browser
@@ -316,13 +474,9 @@ def _fetch_with_urllib(url: str, file_path: str, timeout: float, attempts: int =
     :return: None
     """
 
-    request = urllib.request.Request(url, headers=get_browser_headers(url))
-
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                with open(file_path, "wb") as out_file:
-                    shutil.copyfileobj(response, out_file)
+            _download_with_urllib(url, file_path, timeout)
             return
 
         except urllib.error.HTTPError as e:
@@ -332,7 +486,7 @@ def _fetch_with_urllib(url: str, file_path: str, timeout: float, attempts: int =
                 continue
             raise
 
-        except urllib.error.URLError:
+        except _CONNECTION_ERRORS:
             if attempt < attempts - 1:
                 time.sleep(1)
                 continue

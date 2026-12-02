@@ -70,6 +70,7 @@ from src.utils.context_utils import (
     get_random_user_context_inner_query_key,
 )
 from src.utils.phrase_utils import get_outcome_text
+from src.utils.reddit_post_utils import get_flair_answer
 from src.utils.string_utils import get_belly_formatted
 import base64
 import traceback
@@ -343,6 +344,30 @@ async def manage_regular(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     context.application.create_task(manage(update, context, False))
 
 
+async def answer_reddit_flair_button(update: Update) -> bool:
+    """
+    Answer the button of the flair of a reddit post (the small coloured button under the title of a
+    post, like the "new" and "beta" ones of a menu) when it is tapped: the bot says, at the top of the
+    chat, what kind of post it is. It is not a screen of the bot, so it has nothing to do with the
+    users, the groups or the database, and it is answered at once
+    :param update: The update
+    :return: True if the button was the one of a flair (and it was answered)
+    """
+
+    query = update.callback_query
+    answer = get_flair_answer(query.data) if query is not None else None
+    if answer is None:
+        return False
+
+    try:
+        # (a short message that is not an alert: it goes away by itself, like the one of the menu)
+        await query.answer(answer, show_alert=False)
+    except Exception as e:  # An old query, or Telegram failing: it is only a message
+        logging.debug(f"Could not answer the button of a flair: {e}")
+
+    return True
+
+
 async def manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Manage a callback message
@@ -350,6 +375,9 @@ async def manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     :param context: The context
     :return: None
     """
+
+    if await answer_reddit_flair_button(update):
+        return
 
     context.application.create_task(manage(update, context, True))
 

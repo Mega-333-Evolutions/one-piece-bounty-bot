@@ -26,6 +26,16 @@ requests~=2.31.0
 # apt-get install ffmpeg), and the one of this package when there is not. Without any ffmpeg the videos
 # are sent as reddit's main file has them: with no sound and no subtitles
 imageio-ffmpeg>=0.5.1
+# yt-dlp downloads the video that a reddit post shares from YouTube and other sites, so that the bot
+# sends the video and not the link to it. YouTube needs two more things to be read: the code that it runs
+# in the page (yt-dlp-ejs) and the program that runs it (deno, which this package brings, and is used
+# only when a video of YouTube is downloaded). yt-dlp-ejs has to be the one that this version of yt-dlp
+# asks for, so these two are changed together. They are listed one by one and not as yt-dlp[default,deno]
+# because its "default" asks for requests>=2.32.2, and requests is pinned below. If a video can't be
+# downloaded the link is sent, as before (see YTDLP_COOKIES_FILE and YTDLP_PROXY in Environment.py)
+yt-dlp==2026.11.23
+yt-dlp-ejs==0.8.0
+deno>=2.9.8
 # Optional: lets the bot download images like a real Chrome (TLS handshake included) when the host
 # of the images (Fandom's, for Who's Who) refuses the plain Python downloads. The bot works without it.
 curl_cffi>=0.7

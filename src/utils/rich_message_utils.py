@@ -72,6 +72,23 @@ def link(text: RichText, url: str) -> dict:
     return {"type": "url", "text": text, "url": url}
 
 
+def inline_button(text: str, callback_data: str, style: str | None = None) -> dict:
+    """
+    A small button inside a text, like the "new" and "beta" ones that a menu puts after the name of a
+    function: it is as tall as the line, has the colour that it is given, and calls the bot when
+    it is tapped (the bot answers with a notice at the top of the chat)
+    :param text: What the button says (plain text, Telegram takes no formatting in it)
+    :param callback_data: What the bot gets when it is tapped (1 to 64 bytes)
+    :param style: The colour (one of BUTTON_STYLES), None for the one that Telegram gives a button
+    :return: The text
+    """
+
+    button = {"text": text, "callback_data": callback_data}
+    if style:
+        button["style"] = style
+    return {"type": "button", "button": button}
+
+
 # -------------------------------------------------------------------------------------------------
 # Blocks
 # -------------------------------------------------------------------------------------------------
@@ -345,6 +362,8 @@ def get_text_length(text: RichText | None) -> int:
         return len(text)
     if isinstance(text, list):
         return sum(get_text_length(part) for part in text)
+    if text.get("type") == "button":  # (what it says is in the button, not in the text)
+        return get_text_length((text.get("button") or {}).get("text"))
 
     return get_text_length(text.get("text"))
 
@@ -419,6 +438,10 @@ def _cut_text_parts(text: RichText, max_length: int) -> tuple[RichText, int]:
                 parts.append(kept)
             used += length
         return parts, used
+
+    if text.get("type") == "button":  # (a button is kept whole or not at all)
+        length = get_text_length(text)
+        return (text, length) if length <= max_length else ("", 0)
 
     kept, length = _cut_text_parts(text.get("text"), max_length)
     return {**text, "text": kept}, length
