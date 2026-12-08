@@ -3875,7 +3875,7 @@ the types of Bot API 10.4 (Telegram's own description of the API: required field
 
 ## Round 13 (Nov 20 to Dec 2): the Reddit posts over MTProto with a "Show Description" block, FastTelethon + cryptg + uvloop, a faster /status, the poster names, and the media of the Reddit posts
 
-This is zip 32: **all the files that changed against zip 30**, so it replaces zip 31 (it has everything that zip 31 had, and what you asked after it: items 6 to 16 below). **It changes parts of Round 12**: see the note at the top of Round 12.
+This is zip 32: **all the files that changed against zip 30**, so it replaces zip 31 (it has everything that zip 31 had, and what you asked after it: items 6 to 16 below). **It changes parts of Round 12**: see the note at the top of Round 12. **Round 14 (zip 33) undoes or changes parts of it**: 7, 10, 11, 12, 13 and 14 say so where they are.
 
 What you asked, in the order of your messages:
 
@@ -4041,6 +4041,8 @@ I could not time /status on your server. What I found by reading the code and wh
 
 ### 7. /status in a private chat: why the poster was cut, and why groups were fine (`phrases_en.py`, `phrases_fa.py`)
 
+> **Undone in Round 14 (zip 33):** you asked for the quote to be as it was, so it is again in the line that the game had (Round 14, 3). The poster can be cut in a private chat again.
+
 What you saw: in a private chat the wanted poster of /status had its top and bottom cut off, in a group it was whole.
 
 Why, as far as I can tell (I can't open Telegram from here: this is how your screenshots read, and what the code puts under the poster,
@@ -4130,6 +4132,8 @@ A video that fails 3 times (`MAX_MEDIA_FAILURES_PER_POST`) is left out of the po
 
 ### 10. GIFs are sent as GIFs (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
 
+> **Changed in Round 14:** more videos are GIFs (the short ones that have no sound, the `.gifv` links), a GIF is made no bigger than 1280 pixels, and it has a thumbnail (Round 14, 4 and 6).
+
 What Reddit calls a GIF can arrive in several forms. Zip 31 treated three of them as GIFs: a `.gif` link, a gallery picture of the type
 `AnimatedImage`, and a Reddit video that says `is_gif` (what Reddit makes of the GIFs that are uploaded to it: a video without sound). It did **not**
 treat as one:
@@ -4151,6 +4155,8 @@ I can't tell which of these your post was (I don't have its data); all of them a
 - **Not verified: how the Telegram apps play it** (by itself, on a loop, or with a play button). That is the app's decision.
 
 ### 11. The video of a YouTube link (and the other sites) (`reddit_media_utils.py`, `reddit_post_utils.py`, `reddit_service.py`, `requirements.txt`, `Environment.py`)
+
+> **Changed in Round 14:** 1080 pixels first (1080, 720, 480, 360), files of up to 150 MB (not 48), three ways of connecting before it gives up, and the new `YTDLP_COOKIES` (Round 14, 8 and 9).
 
 - A link post that shares a video of YouTube, Streamable, Vimeo, Dailymotion, Twitch or RedGIFs, and that Reddit shows as a video (its hint is
   `rich:video`, or its oEmbed is a video; a channel or a playlist is a link), is now sent as **the video**, not as the link. The list of sites
@@ -4174,6 +4180,8 @@ I can't tell which of these your post was (I don't have its data); all of them a
 
 ### 12. The media is shown whole (`reddit_post_utils.py`, `reddit_service.py`, `Environment.py`)
 
+> **Undone in Round 14 (zip 33):** `REDDIT_POST_MEDIA_LAYOUT` is `slideshow` by default again, and each picture of a slideshow is put whole in a box that has the shape of its frame (Round 14, 1). `stacked` is still there, and is the default of the posts that are a spoiler.
+
 - My reading of your screenshots (I can't see the app): a **slideshow** shows all its pages in a box of one size, and what does not fit it is cut
   off until the picture is opened. The bot sent a post with more than one picture or video as a slideshow.
 - Now the default is `REDDIT_POST_MEDIA_LAYOUT=stacked`: every picture, video and GIF is a block of its own, **one under the other**, each at its
@@ -4184,6 +4192,8 @@ I can't tell which of these your post was (I don't have its data); all of them a
 
 ### 13. The colour of the button with the link (`reddit_service.py`, `Environment.py`)
 
+> **Undone in Round 14 (zip 33):** `success` is back, and `default` was added: the default of the setting is `default|primary|danger|success` (Round 14, 2).
+
 In zip 31 I had added `success` to the colours of this button (the default of the setting was `primary|danger|success`); you only asked for primary
 and danger. Now `REDDIT_POST_BUTTON_STYLES` is `primary|danger` by default and **`success` is ignored** if it is in the setting (a setting with neither of
 the two is logged as an ERROR and both are used). The colour still changes with every post: the next colour of the setting, by the number of posts
@@ -4191,6 +4201,8 @@ that were remembered (so it goes on after a restart), and never the colour of th
 colour.
 
 ### 14. The flair of the post, as a button (`reddit_post_utils.py`, `reddit_service.py`, `manage_message.py`, `Environment.py`)
+
+> **Changed in Round 14:** its colours are `default|primary|danger|success` now, so "never colourless" below is no longer true: `default` is a button that is sent with no style (Round 14, 2).
 
 - **Yes, Reddit gives it**: the flair of a post is in what the API sends (`link_flair_richtext`, in parts, or `link_flair_text`). The bot reads its text (the
   emojis that a subreddit puts in it, written `:name:`, are left out). A post without a flair has no button.
@@ -4282,6 +4294,232 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
 - **YouTube:** not tested for real. If it asks the bot to sign in, set `YTDLP_COOKIES_FILE` or `YTDLP_PROXY` (11).
 - **How long the hard subtitles take to encode on your host**, and the letters that the fonts of the bot don't have (9).
 - The Render build itself: the Dockerfile was not built (the wheels of cryptg, uvloop and deno for Python 3.11 exist).
+
+## Round 14 (Dec 2 to Dec 6): the slideshow again with every picture whole, GIFs as GIFs, videos with their sound and a thumbnail, the best quality of every media, the spoiler gallery, and the default colour
+
+This is zip 33: **all the files that changed against zip 32** (7 files of the code and these notes), so it replaces zip 32. **It undoes parts of Round 13**
+because you asked for that: its items 7 (the quote of /status in short lines), 12 (the media one under the other) and 13 (no `success` on the button with the link).
+Each of them says so where it is, in Round 13.
+
+What you asked, in the order of your messages:
+
+1. (Dec 2) "Why didn't it show like a slideshow, and shows like a collage?": the media of a post with more than one are a slideshow again, and are shown whole.
+2. (Dec 2) `success` back in the colours of the button with the link of the post.
+3. (Dec 2) The new way of showing the whole wanted poster of /status "sucks": back to how it was.
+4. (Dec 2) A post that shares a YouTube link is still sent as the link, and not as the video.
+5. (Dec 2) A Reddit post that is a GIF ("SICK Entrance") was sent as a video: it must be a GIF block, like the ones of your test bot.
+6. (Dec 2) The media and the subtitles are still cut until they are opened.
+7. (Dec 2, Dec 3) The video plays and has hard subtitles but **has no audio track** (VLC shows none either).
+8. (Dec 2) A good thumbnail for a video, not a blank block.
+9. (Dec 3) Always download the media of Reddit in the highest quality that it has.
+10. (Dec 4) A post of r/OnePiece with three pictures and a description under a spoiler tag was sent with no media and with its description **not** under the spoiler
+    (a post with one media and a spoiler was right).
+11. (Dec 4) Add the default colour to the colours of the flair button and of the button with the link. (Dec 5, with the screenshot of "Telegram Button Types Demo":
+    "I meant this colour has default. Don't assume colourless has default".)
+
+### What a post looks like now
+
+```
+# **Title of the post**              heading 1, bold, not a link
+
+[ Discussion ]                       the flair of the post, if it has one: default, primary, danger or success, at random
+
+[ picture ][ picture ][ picture ]    more than one media: a slideshow, swiped sideways, each picture whole inside its frame (see 1)
+                                     a post that is a spoiler: one under the other, each under Telegram's spoiler (see 1)
+[ video, with its first frame ]      a video has a thumbnail (see 6) and its sound (see 5); a GIF is a GIF block (see 4)
+
+> Show Description                   a block that opens and closes; it arrives closed
+
+          [ Reddit Post Link ]       centred; default, primary, danger or success, a different one in each post
+```
+
+Everything else is as in Round 13 (no quote, no subreddit name, no #Reddit, the address of the page of a link post, a spoiler covers the media, the description
+and the address; the post without a description has no block).
+
+### 1. A slideshow again, with every picture whole (`reddit_media_utils.py`, `reddit_service.py`, `Environment.py`)
+
+- Round 13 (12) put the media one under the other, which is what you called a collage. `REDDIT_POST_MEDIA_LAYOUT` is `slideshow` by default again (`stacked` goes back
+  to the other one).
+- **Why the pictures were cut in a slideshow** (my reading of your screenshots; I can't see the app): Telegram shows every page of a slideshow in a frame that is as wide
+  as the message and of one height (about 290 x 310 dp in a phone of 360 dp), fills the frame with the picture and cuts what goes out of it: the sides of a wide
+  picture, the top and the bottom of a tall one, until it is opened.
+- **What the bot does now** (`fit_photo_to_slideshow`, only for the photos of a slideshow): the picture is put in the middle of a box that has the shape of that frame
+  (`SLIDESHOW_FRAME_ASPECT = 0.935`) and takes at most 94 % of it (`SLIDESHOW_SAFE_SHARE`), so that a phone that cuts a little more than another one cuts what is around
+  the picture, and not the picture. What is around it is a very small copy of the same picture, made as big as the box, blurred and a little darker
+  (`SLIDESHOW_BACKGROUND_BRIGHTNESS = 0.8`). **The picture keeps all of its pixels.** One that is about the shape of the box already (0.9 to 1.0) is sent as it is. One that is very long is first made smaller so that its
+  box is not over what Telegram takes of a photo (the two sides together 9,800 pixels).
+- **A video and a GIF in a slideshow are not put in a box**, only the photos: the one that has not the shape of the frame can be cut by it.
+- A post with one media is what it was (one block, the media as it is).
+- **A post that is a spoiler** has its own setting, `REDDIT_POST_SPOILER_MEDIA_LAYOUT` (new, `stacked` by default): each picture is a block of its own under Telegram's
+  spoiler, one under the other. It is `stacked` because **I don't know that Telegram draws the cover of a spoiler on the pictures inside a slideshow**; if it does,
+  put `slideshow`. A spoiler post with one media follows the normal setting (there is nothing to stack).
+- **Not verified in the apps**: that the box has the shape of your frame (a phone with another width cuts a little of the box, which is only what is around), and
+  how the spoiler is drawn in a slideshow. If a picture is cut in a phone, tell me the app and the size of the picture.
+
+### 2. The colours of the buttons: `success` is back, and `default` (`reddit_service.py`, `Environment.py`)
+
+- `REDDIT_POST_BUTTON_STYLES` is `default|primary|danger|success` (it was `primary|danger`): the button with the link has the next one of them in each post (by the
+  number of posts remembered, so it goes on after a restart), never the one of the post before.
+- `REDDIT_POST_FLAIR_STYLES` is `default|primary|danger|success` (it was `primary|danger|success`, and Round 13 said "never colourless"): one at random for each post.
+- **What `default` sends.** Telegram has **no** style that is called default. The Bot API says of the style of a button: "danger, success or primary" (a button of a rich message
+  can also have "link", which it describes as "shown as a regular link without borders", only for callback buttons) and "if omitted, an app-specific style is used". So `default`
+  is **a button that is sent with no style at all**: the one that the app draws when it is not told one. `link` is never sent (it is the one without borders, which is
+  not what the bot calls default). The style is left out; the bot does not send an empty style object.
+- **Not verified: that this is the circled pill of your demo.** From your screenshot it is a button with a light blue tint, and a button with no style is what a bot has to
+  send to get the one that the app draws by itself, but I can't see your phone. If it is not the one, tell me what the demo bot sends for that button and I change it.
+- Other words in the settings: `default`, `primary`, `danger`, `success`, in any case, separated by `|`; any other word is ignored, and a setting with none of them is logged
+  as an ERROR and all four are used.
+
+### 3. /status: the daily-reward quote is not wrapped any more (`phrases_en.py`, `phrases_fa.py`)
+
+The two files are the same, byte for byte, as in zip 31 (the quote of the reward in the line that the game had). The caption of the poster is longer again, so **in a private chat the
+poster of /status can be cut at the top and the bottom again, as in your screenshot of Nov 26** (groups were fine: Round 13, 7). You said to revert it, so I did, and I
+did not look for another way.
+
+### 4. GIFs (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
+
+- **I don't have the data of your post, so I can't say why it was a video.** What I changed is every way in which a GIF of Reddit can be taken for a video, and the log
+  now says what Reddit sent: `Reddit post <link>: reddit says post_hint=..., is_video=True, spoiler=False, ..., media.reddit_video(is_gif=False, has_audio=False, 480x270, 3s),
+  variants=gif+mp4; sent as animation (video of reddit, no sound)` (no address is in it, only the host and the kind of page). If a GIF is a video again, send me that line.
+- **What is a GIF.** As in Round 13: a `.gif` link, a picture of a gallery that is animated, and a video of Reddit that says `is_gif`. **New in this round**: a video of Reddit that says
+  it has **no sound** and lasts **30 seconds or less** (`SILENT_GIF_MAX_SECONDS`) is one **whatever Reddit calls it**; the video that Reddit made of a link (`reddit_video_preview`) is
+  one when Reddit says so, **or** when it made a GIF or an mp4 of it (`variants`), **or** when it is that short (before, only when it said so); a link to a **`.gifv`** (imgur) is one: the
+  `.mp4` of the same address, then the copies that Reddit made of it, then the `.gif`; and a link to a GIF in a site that the bot doesn't download from (giphy, tenor) is one, from the copies
+  that Reddit made of it.
+- A file that was taken for a GIF and has **sound** is a video (it is changed when the file is made).
+- It is sent as a **GIF block**: a video without sound, with the "animated" mark in the file and `autoplay` + `loop` in the block (as in Round 13, 10).
+- **`fit_animation`: a GIF is made no bigger than 1280 pixels on its longest side** (`ANIMATION_MAX_SIDE`, even sides, no sound, its shape kept; one that is smaller is not touched).
+  This is **my assumption** that the apps of Telegram show as a GIF only a video that is not bigger, and one that is bigger as a video; **I could not check it against a source**. It is the
+  one media that is sent smaller than Reddit has it (see 8): if you want the full size, raise the constant.
+- **Not verified: how the apps draw it** (the centred "GIF" mark, autoplay, loop), and whether any of this is what was wrong with your post.
+
+### 5. Videos with their sound (`reddit_media_utils.py`)
+
+What I know: your recording had the picture and the hard subtitles and no audio track, in VLC too, so the file that was sent had none. **I can't tell from here why**: I can't reach
+Reddit, and the video I tried it with is not yours. What I changed:
+
+- **The files of the video come first, the playlist second** (`_get_video_ways`), and the picture alone is the last. The files are the picture and the sound that the
+  manifest of the video (DASH) names, `DASH_*` and `CMAF_*` alike, and the subtitles; the manifest is what says where the sound is, and **it is believed over the `has_audio`
+  that the post says** (a video that is sent without the sound that it has is the one that is noticed).
+- **A way that can't place the sound that the video has does not send a video without it**: the files way says "the sound of the video was not found" and the playlist is tried; and every
+  video that was put together is checked for an audio track (`_check_sound`), and refused if it was told to have one and has none.
+- The picture alone is sent only when both ways fail, and it says so: `sent without sound and subtitles (<why>)` in the error chat, and a WARNING in the log.
+- **One WARNING for each video that had a problem, not one for each way**: either "the way that comes first failed, it was made through its playlist (<why>)" or
+  "goes without sound and subtitles (<why>)". What goes right is INFO.
+- **The manifest** (`parse_dash_manifest`, `_read_dash_manifest`): it is the page `DASHPlaylist.mpd` of the video (the address that the post gives, or the one made from the id of the video). It lists
+  the picture in each quality, the sound and the captions, each by the name that it has. The bot takes from it where the sound is, which qualities there are (a quality that it lists is tried even
+  when the file that the post gives is gone), and the captions (the English ones first, then the name that they have always had). A text that has definitions in it (`<!DOCTYPE`, `<!ENTITY`) is refused,
+  only the first MiB of it is read, and a manifest that can't be got or can't be read is one line of INFO in the log and the names that the sound has had are tried, as before this round.
+- **Not verified: that this gives sound to your video.** Tested with real ffmpeg on videos that have the structure of Reddit's (manifest, DASH and CMAF names, a playlist with its sound
+  and its captions, files that are missing), and against a fake server whose manifest names the sound and the pictures with names that nothing would have guessed. **The manifests of the tests are ones
+  that I made in the shape that Reddit's have as I know it: I could not get a real one from here.**
+
+### 6. The thumbnail of a video and of a GIF (`reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
+
+- `make_video_thumbnail` takes a frame at 10, 30, 50 and 70 % of the video, leaves out the ones that are dark (brightness under 25) or white (over 235) and uses the one with the most
+  contrast. If all of them are dark or white, the first frame that could be taken is the thumbnail, and not none. It is a JPEG of 320 pixels at most and 200 KB at most (what Telegram takes).
+- `rich.py` uploads it after the video and gives it as the `thumb` of the media that Telegram is asked to make of the video, for the videos and for the GIFs (not for the photos).
+- **A thumbnail that can't be made or uploaded is not a reason to lose the post**: the video is sent as it was (a blank block until it plays) and the log says so (WARNING).
+  A thumbnail that never gets uploaded gives up after the time of a request.
+- **Not verified: how the apps show it.**
+
+### 7. Media that was not read, and posts that are not whole (`reddit_post_utils.py`, `reddit_service.py`)
+
+Your post of three pictures under a spoiler (10): no media, and the description not covered. A post that has **neither its pictures nor its spoiler flag** is one that reddit sent
+without all of its data, which is what a list of posts can do. I can't see the post, so **this is my best explanation, not a finding**; it fits both of the things that you saw, and a
+post with one media was right. What changed:
+
+- **The post of a timer is read again from its own page before it is sent** (`_reload_post`, as the posts of a link were), and the two are compared; **what the list and the page
+  say differently is in the log** (`the list said 0 media and its page says 3, spoiler, the page is used (the list: ...)`). If the page can't be got, the list is used.
+- A post is a spoiler if the page **or** the list says so, or if reddit gave it the thumbnail `spoiler` (`_is_spoiler`).
+- **A gallery whose data is not whole**: a picture that reddit sent no data of is sent from `i.redd.it/<id>` (a picture that has failed or was taken down is left out); a gallery
+  with no list of its pictures has the ones that reddit sent the data of; the pictures that are in the text of a post (`![img](id)`, `![gif](id)`, up to 10) are its media when it has
+  no other.
+- **A post that reddit says has media and none could be read** (`a gallery of 3 pictures`, `a video of reddit`) is no longer sent without it in silence: it is **not sent yet**, the error
+  chat is told what reddit sent (`media_shape`, with no addresses), and it is tried again in the next runs, up to `MAX_MEDIA_FAILURES_PER_POST = 3`, and then sent without the media.
+- **Not verified: that this is what happened to your post.** The line `Reddit post <link>: reddit says ...; sent as ...` and the report of the error chat are what say it, if it happens again.
+
+### 8. The best quality of every media (`reddit_media_utils.py`, `Environment.py`)
+
+- **Pictures**: the biggest copy that Reddit has; saved as a JPEG at quality 95 first (`PHOTO_SHRINK_STEPS`), with the colours of every pixel from quality 90 on (before they were of one pixel in
+  four), and made smaller **only** if Telegram would not take it (10 MB, or the two sides together over 10,000 pixels), and then in steps that lose the least.
+  A grainy photo made the best encoder fail (`broken data stream`: it needs a buffer of its own guess): `_save_jpeg` saves it with the plain encoder then (a file a little bigger) and not
+  with a failure. That would have lost such pictures in production; it was found by a test with a picture of noise.
+- **Videos**: the best quality of the video that fits in what Telegram takes; `MAX_VIDEO_BYTES` is 150 MB (it was 48). Subtitles are written on the picture by encoding it again, at CRF 18
+  (it was 23) and up to **1080p for a video of 150 seconds or less** (`BURN_IN_MAX_PIXELS`); a longer one is encoded at 720p at most (`BURN_IN_LONG_VIDEO_PIXELS`), so that a small host does it in
+  the time that it has. A video with no subtitles is not encoded again.
+- **Videos of other sites** (YouTube...): 1080, 720, 480 and 360 pixels (`EXTERNAL_VIDEO_HEIGHTS`, it was 720, 480, 360), the next one if the file is too big.
+- **The one exception is the GIF** (4): at most 1280 pixels.
+- **Not verified: how long the encoding takes at 1080p on your host.** If it is too slow, `REDDIT_VIDEO_HARD_SUBTITLES=False` sends the video as it is.
+
+### 9. The video of a YouTube link (`reddit_media_utils.py`, `reddit_service.py`, `Environment.py`)
+
+- Your log had `SSL: UNEXPECTED_EOF_WHILE_READING` for the video of YouTube: the connection was cut while it was being made, which is what a **network that blocks the site** does, and not what the bot
+  can go around. What it does now before it gives up: **three ways of connecting, one after the other** (`EXTERNAL_CONNECTION_WAYS`): the default one; IPv4 only (a host whose IPv6 goes nowhere);
+  and the way a browser connects (`--impersonate chrome`, which needs `curl_cffi`, optional in `requirements.txt`). The way that works is the one that the next qualities use. What counts as
+  "the connection was cut" is wide on purpose: SSL, reset, refused, timed out, 403, 429 and 5xx.
+- If every one of them is cut the error chat says it plainly: `the connection to the site was cut every time that it was made (<ways>), which is what a network that blocks the site does
+  ... set YTDLP_PROXY to a proxy that the site lets through, or run the bot where it is not blocked`, and the post is sent with the link (as in Round 13, 11: it is not tried again).
+- **New: `YTDLP_COOKIES`**, the text of the file of cookies (Netscape format), **for a host where a file can't be put** (Hugging Face Spaces: put it in a secret). It is used when there is
+  no `YTDLP_COOKIES_FILE` or the file can't be read; it is written to a file that only the bot can read, in the folder of the download, which is removed at its end; **it is never written to
+  the log, the error chat or these notes**. A text with its lines joined with `\n` or its tabs made spaces is put back in the shape that yt-dlp reads.
+- **Not verified: that YouTube lets your host through** (with a way that is not cut, or with cookies or a proxy). Only a proxy can help a network that blocks it.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/utils/reddit_media_utils.py` | The slideshow box, `_save_jpeg`, the quality (JPEG, CRF, 1080p), the GIF size, the thumbnails, the video ways (files first, with the manifest of the video), the check of the sound, one warning for each video, the ways of connecting of yt-dlp, `YTDLP_COOKIES` |
+| `src/utils/reddit_post_utils.py` | Which video is a GIF, `.gifv`, the pictures that are in the text, the galleries that are not whole, the spoiler by its thumbnail, `unread_media` and `media_shape`, the log line of what Reddit says |
+| `src/service/reddit_service.py` | The layout (and the one of the spoilers), the colours with `default`, the post read again from its page, the media that was not read, `_fit_media` and `_make_thumbnails` |
+| `src/tg_compat/rich.py` | The thumbnail of a video and of a GIF: uploaded after it and given as its `thumb`, without it if it fails |
+| `resources/Environment.py` | The new settings and the new defaults (below) |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | The daily-reward quote of /status, as in zip 31 |
+
+Settings: **new** `REDDIT_POST_SPOILER_MEDIA_LAYOUT` (`stacked`) and `YTDLP_COOKIES` (empty). **Changed defaults**: `REDDIT_POST_MEDIA_LAYOUT` `stacked` -> `slideshow`,
+`REDDIT_POST_BUTTON_STYLES` `primary|danger` -> `default|primary|danger|success`, `REDDIT_POST_FLAIR_STYLES` `primary|danger|success` -> `default|primary|danger|success`.
+No new package: `requirements.txt` is as in zip 32.
+
+### Tested
+
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake (ffmpeg, yt-dlp and Pillow are the real ones). Tests are not in the zip.
+
+- **The last full run: 30 runs (28 suites, and the loopback one in asyncio and in uvloop), 3,590 checks, 0 failed.** Its first try had one failed check, in my test of the colours of the flair
+  and not in the bot: the test looked at the first 10 posts of a list (that is all that a run looks at) and expected each of the four colours in them, which chance gives only 78 times in 100.
+  Now the draw goes through the colours one after the other in the test, and the real draw is checked on its own with 160 draws; that suite ran 6 times in a row after it, 0 failed.
+- New in this round: the saving of the pictures, the box of the slideshow, the thumbnails, the GIF size, the check of the sound, `_fit_media` and `_make_thumbnails` (132 checks);
+  the thumbnail in the rich message, with the fake Telegram that checks the TL objects (25); the spoiler, the galleries that are not whole, the media that was not read, the
+  re-reading of the post, the layout of the spoilers, also for a message that is sent with none asked for (119); **the manifest of a video** (103): its parser (in several shapes, with the names
+  that are relative to each level, the heights, the order, what is refused), its reading, and the video put together from the files that it names, against a fake server; **the last lines
+  that no test ran** (58): the video that Reddit says a post has and that could not be read, a post with no id, a GIF whose video has sound, a picture that can't be fitted to a slideshow,
+  a video that ends before the place where its thumbnail is taken, frames that are too big or are not made, a GIF that ffmpeg makes into nothing. The media suites (167 + 394) were changed for
+  the order of the ways, the 1080p, the heights of yt-dlp, the single warning and the cookies of a setting.
+- Colours: the `default` button is checked **on the wire**: the TL object of the button has no style (and never an empty one), for the link and for the flair, with the settings in every case.
+- The 9 suites that touch Telethon, and the loopback one in asyncio and in uvloop, were run again with **Telethon 1.46.0** (the run of the project is with 1.45.0; `requirements.txt` still says
+  `>=1.45,<2.0`): 11 runs, 1,328 checks, 0 failed.
+- **Coverage** (`coverage` with branches, the 17 suites that exercise the changed code): of the 672 statements that this round changed in the 5 files of code, **94 were run by no test** when I first looked,
+  and nearly all of them were the reading of the manifest: a whole path that **had no test at all**. The same was true of `YTDLP_COOKIES` (the cookies kept in a setting), which my first lists of
+  breakages had not noticed. Both have tests now, and so do the last 20 lines (the "almost never" cases): **every changed statement is run by a test, and so is every branch of the changed lines.**
+- **Mutation checks:** 18 lists, **623 deliberate breakages of the code** (a condition turned off, a limit changed, a line left out, two things swapped), each one checked to apply exactly once and
+  to compile. **All of them are noticed by the tests**, except 2 that no test can tell and that are written in the list with their reason (the name of a temporary file that is renamed at once, and a
+  line that leaves out the same two files as the next one). Several were missed the first time and made me add checks, never change the bot: the manifest list missed 2 (a `.vtt` name that the type of its
+  group hid, and a size that the check after it hid: the test now counts how often a video is put together), the cookies of a setting missed 5, and one breakage had silently moved to another
+  function when code was inserted above it (found by scanning where each one lands).
+- Lint: **pyflakes** says the same 5 things as for zip 32 (f-strings without a placeholder in `phrases_*`, which this round did not touch); **black** (24.4.2) leaves the 4 other changed files
+  as they are, and wants the same 15 lines of `Environment.py` changed as it did for zip 32 (none of them is something this round wrote); **compile** is fine on Python 3.11, 3.12 and 3.13.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram, Reddit or YouTube** (the sandbox has no network to them). So **not verified**: how the slideshow, the box around each picture, the GIF block,
+  the thumbnails and the buttons (the `default` one above all) look in your app; whether Telegram shows the cover of a spoiler on the pictures of a slideshow; that a style-less button is
+  the circled pill of your demo.
+- **The real data of your two posts** (the GIF of "SICK Entrance", the gallery under a spoiler): I don't have them. What I changed covers every way I found for each of the two things that you saw,
+  but I can't say which one happened. The log line `reddit says ...; sent as ...` and the report to the error chat tell it the next time.
+- **Whether the sound comes now**, on your host and with your videos (5; the manifest of a real video of Reddit was never read by the bot or by me: only manifests that I made), and whether 1280 pixels is what the apps want for a GIF (4).
+- **Whether YouTube lets your host through** (9), how long the encoding at 1080p takes there (8), and the timing of the subtitles at that size.
+- **A single picture with its subtitles cut** (the Nami and Akainu one of your 4th screenshot): I can't explain it, and the bot sends a single picture as it is, in one block. How the app draws
+  a block is not something that the bot controls.
+- The poster of /status in a private chat can be cut again (3).
 
 ## Known limitations / things worth knowing
 

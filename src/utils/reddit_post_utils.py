@@ -6,10 +6,10 @@ when).
 
 The message is, from the top: the title (H1, in bold, with no link), the flair of the post as a small
 button (like the "new" and "beta" ones of a menu: when it is tapped the bot says what kind of post it
-is), the media (one under the other, so that all of each of them is seen, or, if it is asked for, a
-slideshow that is swiped), the description in a block that is closed until "Show Description" is
-tapped (as long as the message can have: 32,768 characters) and a button that opens the post, whose
-colour is not the same in every post.
+is), the media (a slideshow that is swiped when there is more than one, each picture whole inside it,
+or, if it is asked for, one under the other), the description in a block that is closed until "Show
+Description" is tapped (as long as the message can have: 32,768 characters) and a button that opens
+the post, whose colour is not the same in every post.
 """
 
 from __future__ import annotations
@@ -68,6 +68,13 @@ UNTITLED_POST = "Reddit post"
 IMAGE_HOSTS = ("i.redd.it", "i.imgur.com")
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 ANIMATION_EXTENSIONS = (".gif",)
+# The address of a GIF that imgur shows as a video (the file of the video is the same address with
+# .mp4)
+GIFV_EXTENSION = ".gifv"
+
+# A video that reddit says has no sound, and is no longer than this, is what a GIF is (it plays by
+# itself, on a loop, and has no sound): it is sent as one even when reddit doesn't say that it is a GIF
+SILENT_GIF_MAX_SECONDS = 30
 
 # The extension that the file of an image of a gallery has, by its mime type
 GALLERY_MIME_EXTENSIONS = {
@@ -85,8 +92,25 @@ FALLBACK_IMAGE_EXTENSIONS = ("jpg", "png", "jpeg", "webp")
 # The most places where a picture is looked for (the first one that has it is the one that is used)
 MAX_MEDIA_CANDIDATES = 8
 
+# The id that a picture of a post has in the data of reddit: letters and digits (the ones of the emotes
+# and of the GIFs of giphy, which are in the same data, have a "|" in them, and are not media of the post)
+MEDIA_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{6,30}$")
+# What reddit says of a picture that it is not going to have: it failed, or it was taken down. A picture
+# that is not processed yet is not one of them, it is there a while later
+LOST_MEDIA_STATUSES = ("failed", "removed", "deleted", "invalid", "unavailable")
+# The pictures that are in the text of a post, between its words (![img](id) and ![gif](id), as the
+# text of reddit has them), and the most of them that are taken
+INLINE_MEDIA_PATTERN = re.compile(r"!\[(?:img|gif)\]\(([^)\s]+)\)", re.IGNORECASE)
+MAX_INLINE_MEDIA = 10
+
+# What a post that is a spoiler has as its thumbnail (instead of one of its picture)
+SPOILER_THUMBNAIL = "spoiler"
+
 # The hosts that are reddit itself, whose links are not the page that a link post shares
 REDDIT_HOSTS = ("reddit.com", "redd.it")
+# The first part of the address of a page of reddit that is told in the log (it says that a link is a
+# gallery when nothing else does). Anything else that can be there (the id of a post, a name) is not
+LOGGED_REDDIT_ROUTES = ("gallery", "r", "u", "user", "comments", "video")
 
 # The flair of a post (the "Discussion" under the title) is a button that is tapped to see what kind
 # of post it is. What its data starts with, and the most that a button can have of it (bytes)
@@ -98,9 +122,6 @@ FLAIR_BUTTON_MAX_LENGTH = 40
 # function - enjoy" of a menu), with the flair in it in lower case
 FLAIR_ANSWER = "this is a {flair} post"
 FLAIR_ANSWER_WITHOUT_NAME = "this is a post with a flair"
-# The colour of the button of the flair, when the one that is asked for is none: a button of a flair is
-# never without colour
-DEFAULT_FLAIR_STYLE = "primary"
 
 # The characters of a message (32,768) that the description does not use, for what the title, the
 # captions and the rest take, and for how Telegram counts (it doesn't say that it counts only what
@@ -172,6 +193,14 @@ class RedditPost:
     external_url: str | None = None
     # What the post is called in the subreddit ("Discussion", "Theory"...), None if it has no flair
     flair: str | None = None
+    # What reddit says that the post has ("a gallery of 3 pictures", "a video of reddit"...) when none
+    # of it could be read from what reddit sent: the data of the post is not whole (a listing of reddit
+    # that has less than the page of the post), and it may be got again. None if the post has media that
+    # was read, or has none that reddit speaks of
+    unread_media: str | None = None
+    # What reddit sent of the media of the post, in a line (see _describe_media_shape): it is what
+    # tells what a post that has no media (or the wrong one) was, when it is looked into
+    media_shape: str = ""
 
 
 @dataclass
@@ -367,25 +396,36 @@ def _get_gallery_animation_urls(media_id: str, size: dict) -> list[str]:
     )
 
 
-def _extract_gallery(source: Any) -> list[RedditMedia]:
+def _get_metadata(source: Any) -> dict:
     """
-    Get the pictures of a gallery (a post with several of them)
+    Get what reddit sent of the pictures of a post (its media_metadata)
     :param source: The post
-    :return: The pictures, in the order of the gallery. Empty if the post is not a gallery
+    :return: What it sent of each of them, by id. Empty if it sent none (or not as a dict)
     """
 
-    if not _read(source, "is_gallery", False):
-        return []
-
-    gallery_data = _read(source, "gallery_data", {})
     metadata = _read(source, "media_metadata", {})
-    if not isinstance(gallery_data, dict) or not isinstance(metadata, dict):
-        return []
+    return metadata if isinstance(metadata, dict) else {}
 
-    gallery: list[RedditMedia] = []
-    for item in gallery_data.get("items") or []:
-        media_id = item.get("media_id") if isinstance(item, dict) else None
-        entry = metadata.get(media_id) if media_id else None
+
+def _extract_pictures(entries: list[tuple[str, str | None]], metadata: dict) -> list[RedditMedia]:
+    """
+    Get the pictures (and the GIFs) of a post from what reddit sent of each of them
+    :param entries: The id of each picture and its caption, in the order that they are shown
+    :param metadata: What reddit sent of the pictures (media_metadata), by id
+    :return: The pictures. The ones that reddit says failed, were taken down or are not processed
+    are left out. One that reddit sent nothing of is not: what a listing of reddit leaves out is not a
+    picture that is not there, and its file is where reddit has the pictures (i.redd.it/<id>.<extension>)
+    """
+
+    pictures: list[RedditMedia] = []
+    for media_id, caption in entries:
+        entry = metadata.get(media_id)
+
+        if entry is None:
+            if MEDIA_ID_PATTERN.match(media_id):
+                urls = _get_gallery_urls(media_id, {}, {})
+                pictures.append(RedditMedia(PHOTO, urls[0], caption, fallback_urls=urls[1:]))
+            continue
 
         # A picture that reddit took down or didn't process has no file
         if not isinstance(entry, dict) or entry.get("status", "valid") != "valid":
@@ -393,7 +433,6 @@ def _extract_gallery(source: Any) -> list[RedditMedia]:
 
         kind = entry.get("e")
         size = entry.get("s") if isinstance(entry.get("s"), dict) else {}
-        caption = _get_clean_text(item.get("caption"))
         width, height = _get_int(size.get("x")), _get_int(size.get("y"))
 
         signed_url = _clean_url(size.get("u"))
@@ -404,18 +443,81 @@ def _extract_gallery(source: Any) -> list[RedditMedia]:
 
         if kind == "AnimatedImage" or (kind == "Image" and is_gif):
             urls = _get_gallery_animation_urls(media_id, size)
-            gallery.append(
+            pictures.append(
                 RedditMedia(
                     ANIMATION, urls[0], caption, None, width, height, fallback_urls=urls[1:]
                 )
             )
         elif kind == "Image":
             urls = _get_gallery_urls(media_id, entry, size)
-            gallery.append(
+            pictures.append(
                 RedditMedia(PHOTO, urls[0], caption, None, width, height, fallback_urls=urls[1:])
             )
 
-    return gallery
+    return pictures
+
+
+def _get_gallery_entries(source: Any) -> list[tuple[str, str | None]]:
+    """
+    Get the pictures that a gallery has, from the data of the gallery. When reddit sent no list of them
+    (gallery_data), they are the ones that it sent the data of, in the order that it has them
+    :param source: The post
+    :return: The id of each picture and its caption, in the order of the gallery
+    """
+
+    gallery_data = _read(source, "gallery_data", {})
+    items = gallery_data.get("items") if isinstance(gallery_data, dict) else None
+
+    entries: list[tuple[str, str | None]] = []
+    if isinstance(items, list):
+        for item in items:
+            media_id = item.get("media_id") if isinstance(item, dict) else None
+            if isinstance(media_id, str) and media_id:
+                entries.append((media_id, _get_clean_text(item.get("caption"))))
+
+    if not entries:
+        entries = [
+            (media_id, None) for media_id in _get_metadata(source) if isinstance(media_id, str)
+        ]
+
+    return entries
+
+
+def _extract_gallery(source: Any) -> list[RedditMedia]:
+    """
+    Get the pictures of a gallery (a post with several of them)
+    :param source: The post
+    :return: The pictures, in the order of the gallery. Empty if the post is not a gallery
+    """
+
+    if not _read(source, "is_gallery", False):
+        return []
+
+    return _extract_pictures(_get_gallery_entries(source), _get_metadata(source))
+
+
+def _extract_inline_media(source: Any) -> list[RedditMedia]:
+    """
+    Get the pictures that the text of a post has between its words (a text post of reddit can have
+    them, and it is not a gallery): the ones that the text shows, in its order, and then the other ones
+    that reddit has the data of
+    :param source: The post
+    :return: The pictures, with no more than MAX_INLINE_MEDIA. Empty if the post has none
+    """
+
+    metadata = _get_metadata(source)
+    if not metadata:
+        return []
+
+    text = _read(source, "selftext", "")
+    shown = INLINE_MEDIA_PATTERN.findall(text) if isinstance(text, str) else []
+
+    ids: list[str] = []
+    for media_id in shown + list(metadata):
+        if media_id in metadata and MEDIA_ID_PATTERN.match(media_id) and media_id not in ids:
+            ids.append(media_id)
+
+    return _extract_pictures([(media_id, None) for media_id in ids[:MAX_INLINE_MEDIA]], metadata)
 
 
 def _get_video_source(reddit_video: dict) -> RedditVideoSource:
@@ -427,6 +529,8 @@ def _get_video_source(reddit_video: dict) -> RedditVideoSource:
 
     # (the addresses of the API of reddit have &amp; in them when it is asked for the escaped
     # version)
+    has_audio = reddit_video.get("has_audio")
+
     return RedditVideoSource(
         fallback_url=html.unescape(reddit_video["fallback_url"]),
         hls_url=html.unescape(reddit_video["hls_url"]) if reddit_video.get("hls_url") else None,
@@ -434,6 +538,41 @@ def _get_video_source(reddit_video: dict) -> RedditVideoSource:
         width=_get_int(reddit_video.get("width")),
         height=_get_int(reddit_video.get("height")),
         duration=_get_int(reddit_video.get("duration")),
+        # (reddit says whether the video has sound, but not in every video: what is not said is not
+        # a video that has none)
+        has_audio=has_audio if isinstance(has_audio, bool) else None,
+    )
+
+
+def _has_gif_variants(source: Any) -> bool:
+    """
+    Tell if reddit made a GIF (or the video of one) of what a post shows: it only does for what
+    moves, whatever the host of it is
+    :param source: The post
+    :return: True if the previews of the post have a GIF or an MP4 of it
+    """
+
+    preview = _read(source, "preview")
+    images = preview.get("images") if isinstance(preview, dict) else None
+    image = images[0] if isinstance(images, list) and images else None
+    variants = image.get("variants") if isinstance(image, dict) else None
+
+    return isinstance(variants, dict) and any(
+        isinstance(variants.get(name), dict) for name in ("gif", "mp4")
+    )
+
+
+def _is_short_and_silent(video_source: RedditVideoSource) -> bool:
+    """
+    Tell if a video is what a GIF is: reddit says that it has no sound, and it is short
+    :param video_source: The video
+    :return: True if it is
+    """
+
+    return (
+        video_source.has_audio is False
+        and video_source.duration is not None
+        and video_source.duration <= SILENT_GIF_MAX_SECONDS
     )
 
 
@@ -455,15 +594,21 @@ def _extract_video(source: Any) -> RedditMedia | None:
         return None
 
     video_source = _get_video_source(reddit_video)
-    is_silent = bool(reddit_video.get("is_gif"))
+    is_gif = bool(reddit_video.get("is_gif"))
+
+    # What reddit calls a GIF is one, and so is what is short, has no sound and plays by itself
+    # whatever reddit calls it. Only what reddit says is a GIF is not looked for sound: the other one
+    # is, because it is not known that what reddit says of its sound is right (and a video that has it
+    # is sent as a video then, see _prepare_videos)
+    kind = ANIMATION if is_gif or _is_short_and_silent(video_source) else VIDEO
 
     return RedditMedia(
-        kind=ANIMATION if is_silent else VIDEO,
+        kind=kind,
         url=video_source.fallback_url,
         video=video_source,
         width=video_source.width,
         height=video_source.height,
-        is_silent=is_silent,
+        is_silent=is_gif,
     )
 
 
@@ -483,8 +628,17 @@ def _extract_preview_video(source: Any) -> RedditMedia | None:
 
     video_source = _get_video_source(reddit_video)
 
+    # The preview that reddit makes has no sound, so it is a GIF when what it is of is one (reddit
+    # says it, or made a GIF of it too) or it is short: what it is of may be a video that has sound,
+    # but this one is what plays by itself
+    is_animation = bool(
+        reddit_video.get("is_gif")
+        or _has_gif_variants(source)
+        or (video_source.duration is not None and video_source.duration <= SILENT_GIF_MAX_SECONDS)
+    )
+
     return RedditMedia(
-        kind=ANIMATION if reddit_video.get("is_gif") else VIDEO,
+        kind=ANIMATION if is_animation else VIDEO,
         url=video_source.fallback_url,
         video=video_source,
         width=video_source.width,
@@ -528,6 +682,20 @@ def _get_preview_urls(source: Any, is_animation: bool) -> list[str]:
     )
 
 
+def _get_preview_video_url(source: Any) -> str | None:
+    """
+    Get the address of the video that reddit made of what a post links to (the GIF of another site...),
+    which is in its own host
+    :param source: The post
+    :return: The address, None if reddit made none
+    """
+
+    preview = _read(source, "preview")
+    reddit_video = preview.get("reddit_video_preview") if isinstance(preview, dict) else None
+
+    return _clean_url(reddit_video.get("fallback_url")) if isinstance(reddit_video, dict) else None
+
+
 def _extract_image(source: Any) -> RedditMedia | None:
     """
     Get the picture or the GIF that a post links to
@@ -544,10 +712,43 @@ def _extract_image(source: Any) -> RedditMedia | None:
 
     if path.endswith(ANIMATION_EXTENSIONS):
         return RedditMedia(ANIMATION, url, fallback_urls=_get_preview_urls(source, True))
+    if path.endswith(GIFV_EXTENSION):
+        # A GIF that imgur shows as a video: the video is the same address with .mp4, and the GIF
+        # itself the one with .gif (which is bigger, so it is the last place that is looked at). In
+        # between are the copies that reddit made of it in its own host, which is where the bot is let
+        # in when imgur doesn't let it
+        stem = parsed._replace(path=parsed.path[: -len(GIFV_EXTENSION)], query="", fragment="")
+        urls = _unique(
+            [stem._replace(path=stem.path + ".mp4").geturl()]
+            + _get_preview_urls(source, True)
+            + [_get_preview_video_url(source)]
+            + [stem._replace(path=stem.path + ".gif").geturl()]
+        )
+        return RedditMedia(ANIMATION, urls[0], fallback_urls=urls[1:])
     if path.endswith(IMAGE_EXTENSIONS):
         return RedditMedia(PHOTO, url, fallback_urls=_get_preview_urls(source, False))
 
     return None
+
+
+def _extract_preview_animation(source: Any) -> RedditMedia | None:
+    """
+    Get the GIF that a post links to in a place that the bot doesn't download from (giphy, tenor...),
+    from the copies that reddit made of it in its own host: when reddit made the GIF and the video of
+    it but says of none of them that it is a video of its own (_extract_preview_video), the post
+    would have no media at all
+    :param source: The post
+    :return: The GIF, None if the post is not a link to one that reddit made a copy of
+    """
+
+    if _read(source, "is_self", False):
+        return None
+
+    urls = _get_preview_urls(source, True)
+    if not urls:
+        return None
+
+    return RedditMedia(ANIMATION, urls[0], fallback_urls=urls[1:])
 
 
 def _extract_external_video(source: Any) -> RedditMedia | None:
@@ -596,13 +797,85 @@ def _extract_media(source: Any) -> list[RedditMedia]:
         _extract_video,
         _extract_image,
         _extract_preview_video,
+        _extract_preview_animation,
         _extract_external_video,
     ):
         media = extract(source)
         if media is not None:
             return [media]
 
-    return []
+    # What the post has between the words of its text is what it shows when it has nothing else
+    return _extract_inline_media(source)
+
+
+def _expects_reddit_media(source: Any) -> str | None:
+    """
+    Tell what media reddit says that a post has, to know that a post that none could be read from is
+    not one that has none: the data that reddit sends of a post in a listing is not always whole, and
+    the post with its pictures or its video is a post that sent without them is wrong
+    :param source: The post
+    :return: What it says it has, in a few words ("a gallery of 3 pictures"). None if it says nothing of
+    media, or says that what it had is lost (the pictures of a gallery that were taken down)
+    """
+
+    metadata = _get_metadata(source)
+
+    if _read(source, "is_gallery", False):
+        ids = [media_id for media_id, _ in _get_gallery_entries(source)]
+        if not ids:
+            return "a gallery"
+
+        lost = [
+            media_id
+            for media_id in ids
+            if isinstance(metadata.get(media_id), dict)
+            and str(metadata[media_id].get("status", "valid")).lower() in LOST_MEDIA_STATUSES
+        ]
+        if len(lost) == len(ids):
+            return None
+
+        return f"a gallery of {len(ids) - len(lost)} pictures"
+
+    if _read(source, "is_video", False):
+        return "a video of reddit"
+
+    for field_name in ("media", "secure_media"):
+        media = _read(source, field_name)
+        if isinstance(media, dict) and isinstance(media.get("reddit_video"), dict):
+            return "a video of reddit"
+
+    url = _clean_url(_read(source, "url_overridden_by_dest") or _read(source, "url", ""))
+    if url is not None:
+        host, path = _get_host(url), urllib.parse.urlparse(url).path.lower()
+        if host == "v.redd.it":
+            return "a video of reddit"
+        if _is_reddit_host(host) and path.startswith("/gallery/"):
+            return "a gallery"
+
+    pictures_in_text = [
+        media_id
+        for media_id, entry in metadata.items()
+        if isinstance(media_id, str)
+        and MEDIA_ID_PATTERN.match(media_id)
+        and isinstance(entry, dict)
+        and entry.get("e") in ("Image", "AnimatedImage")
+        and str(entry.get("status", "valid")).lower() not in LOST_MEDIA_STATUSES
+    ]
+    if pictures_in_text:
+        return f"{len(pictures_in_text)} pictures in its text"
+
+    return None
+
+
+def _is_spoiler(source: Any) -> bool:
+    """
+    Tell if a post is a spoiler: reddit says it, or it gives the post the thumbnail that it gives to
+    the ones that are (which is there when the flag is not)
+    :param source: The post
+    :return: True if it is
+    """
+
+    return bool(_read(source, "spoiler", False)) or _read(source, "thumbnail") == SPOILER_THUMBNAIL
 
 
 def _extract_flair(source: Any) -> str | None:
@@ -651,6 +924,124 @@ def _extract_external_url(source: Any) -> str | None:
     return url
 
 
+def _describe_media(item: RedditMedia) -> str:
+    """
+    Say what a media of a post is, for the log
+    :param item: The media
+    :return: Its kind, and how it is got (a file of reddit's video, a video of another site...)
+    """
+
+    if item.is_external:
+        return f"{item.kind} (of another site: {_get_host(item.url)})"
+    if item.video is not None:
+        sound = {True: "with sound", False: "no sound"}.get(item.video.has_audio, "sound unknown")
+        return f"{item.kind} (video of reddit, {sound})"
+
+    return f"{item.kind} ({_get_host(item.url)}, {len(item.fallback_urls)} more places)"
+
+
+def _describe_metadata(metadata: Any) -> str:
+    """
+    Say what reddit sent of the pictures of a post, for the log: how many, and what each of them is
+    (the status and the kind that reddit says; nothing of what is written in them)
+    :param metadata: The media_metadata of the post
+    :return: The words, "metadata=none" if reddit sent none
+    """
+
+    if not isinstance(metadata, dict):
+        return "metadata=none"
+
+    counts: dict[str, int] = {}
+    for entry in metadata.values():
+        status, kind = (
+            (entry.get("status", "no status"), entry.get("e", "no kind"))
+            if isinstance(entry, dict)
+            else ("not data", "")
+        )
+        # (only what is a word of reddit's is told, whatever it sent)
+        name = " ".join(
+            re.sub(r"[^A-Za-z ]", "", str(part))[:20] for part in (status, kind) if part
+        )
+        counts[name] = counts.get(name, 0) + 1
+
+    return f"metadata={len(metadata)}" + "".join(
+        f" {count}x[{name}]" for name, count in sorted(counts.items())
+    )
+
+
+def _describe_media_shape(source: Any) -> str:
+    """
+    Say, in one line, what reddit says about the media of a post (its hint, its video, the copies it
+    made of a GIF), for the log: it is what tells why a post was sent as a video, as a GIF or as a link
+    when it is not what it should have been. No address of it is in it, more than the host and the
+    extension of the link (and the kind of page of reddit that it is: gallery, post...)
+    :param source: The post
+    :return: The line
+    """
+
+    parts = []
+    if post_hint := _read(source, "post_hint"):
+        parts.append(f"post_hint={post_hint}")
+    parts.append(f"is_video={bool(_read(source, 'is_video', False))}")
+
+    # (None is a flag that reddit did not send at all, which is not the same as one that is False)
+    parts.append(f"spoiler={_read(source, 'spoiler')}")
+    if _read(source, "thumbnail") == SPOILER_THUMBNAIL:
+        parts.append(f"thumbnail={SPOILER_THUMBNAIL}")
+
+    metadata = _read(source, "media_metadata")
+    if _read(source, "is_gallery", False):
+        gallery_data = _read(source, "gallery_data")
+        items = gallery_data.get("items") if isinstance(gallery_data, dict) else None
+        parts.append(
+            "gallery(items="
+            + (str(len(items)) if isinstance(items, list) else "none")
+            + f", {_describe_metadata(metadata)})"
+        )
+    elif metadata:
+        parts.append(f"text_media({_describe_metadata(metadata)})")
+
+    text = _read(source, "selftext")
+    parts.append(f"text={len(text) if isinstance(text, str) else 'none'} characters")
+
+    url = str(_read(source, "url_overridden_by_dest") or _read(source, "url", ""))
+    extension = _get_url_extension(url)
+    host = _get_host(url)
+    route = ""
+    if _is_reddit_host(host):
+        first_part = urllib.parse.urlparse(url).path.lstrip("/").split("/", 1)[0].lower()
+        route = f"/{first_part}" if first_part in LOGGED_REDDIT_ROUTES else ""
+    parts.append(f"link={host or 'none'}{route}{'.' + extension if extension else ''}")
+
+    for field_name in ("media", "secure_media"):
+        media = _read(source, field_name)
+        reddit_video = media.get("reddit_video") if isinstance(media, dict) else None
+        if isinstance(reddit_video, dict):
+            parts.append(
+                f"{field_name}.reddit_video(is_gif={reddit_video.get('is_gif')},"
+                f" has_audio={reddit_video.get('has_audio')},"
+                f" {reddit_video.get('width')}x{reddit_video.get('height')},"
+                f" {reddit_video.get('duration')}s)"
+            )
+            break
+
+    preview = _read(source, "preview")
+    if isinstance(preview, dict):
+        preview_video = preview.get("reddit_video_preview")
+        if isinstance(preview_video, dict):
+            parts.append(
+                f"reddit_video_preview(is_gif={preview_video.get('is_gif')},"
+                f" {preview_video.get('width')}x{preview_video.get('height')},"
+                f" {preview_video.get('duration')}s)"
+            )
+        images = preview.get("images")
+        variants = images[0].get("variants") if isinstance(images, list) and images else None
+        if isinstance(variants, dict) and variants:
+            parts.append("variants=" + "+".join(sorted(str(name) for name in variants)))
+
+    return ", ".join(parts)
+
+
 def get_submission_subreddit_name(submission: Any) -> str:
     """
     Get the name of the subreddit that a post is in
@@ -685,10 +1076,29 @@ def extract_post(submission: Any) -> RedditPost:
     subreddit_name = get_submission_subreddit_name(submission)
 
     media: list[RedditMedia] = []
+    media_source = submission
     for source in sources:
         media = _extract_media(source)
         if media:
+            media_source = source
             break
+
+    # A post that has no media that could be read, and that reddit says has some, is one that reddit
+    # sent without all of its data: it is not a post that has none
+    unread_media = None
+    if not media:
+        for source in sources:
+            if reason := _expects_reddit_media(source):
+                unread_media, media_source = reason, source
+                break
+
+    # What reddit says of the media of the post and what the bot made of it: when a GIF is sent as a
+    # video (or the other way) this line is what tells which of the two is wrong
+    media_shape = _describe_media_shape(media_source)
+    logging.info(
+        f"Reddit post {short_link}: reddit says {media_shape};"
+        f" sent as {', '.join(_describe_media(item) for item in media) or 'no media'}"
+    )
 
     # The page that a post shares is its link when it has no media, and when its media is the video of
     # that page: if the video can't be downloaded the link is what is sent
@@ -708,11 +1118,13 @@ def extract_post(submission: Any) -> RedditPost:
         subreddit_name=subreddit_name,
         text=text,
         # What a post of reddit says about itself, or what the original of a crosspost says
-        is_spoiler=any(bool(_read(source, "spoiler", False)) for source in sources),
+        is_spoiler=any(_is_spoiler(source) for source in sources),
         media=media,
         external_url=external_url,
         # (the flair of the post in the subreddit, not the one that its original has in its own)
         flair=_extract_flair(submission),
+        unread_media=unread_media,
+        media_shape=media_shape,
     )
 
 
@@ -952,16 +1364,13 @@ def _get_flair_block(flair: str, style: str | None) -> dict:
     """
     Get the block with the flair of a post: a small button, like the "new" and "beta" ones of a menu
     :param flair: The flair
-    :param style: The colour of the button (one of BUTTON_STYLES). It is never without one
+    :param style: The colour of the button (one of BUTTON_STYLES), None for the one that Telegram gives
+    a button that is not told one
     :return: The block
     """
 
     return paragraph_block(
-        inline_button(
-            get_flair_button_text(flair),
-            get_flair_callback_data(flair),
-            style or DEFAULT_FLAIR_STYLE,
-        )
+        inline_button(get_flair_button_text(flair), get_flair_callback_data(flair), style)
     )
 
 
@@ -971,7 +1380,7 @@ def build_rich_blocks(
     max_description_length: int | None = None,
     button_style: str | None = None,
     flair_style: str | None = None,
-    stack_media: bool = True,
+    stack_media: bool = False,
 ) -> list[dict]:
     """
     Build the blocks of the rich message of a post
@@ -982,10 +1391,12 @@ def build_rich_blocks(
     description is let to have what the rest of the message leaves of its 32,768 characters,
     whatever this says
     :param button_style: The colour of the button (one of BUTTON_STYLES), None for Telegram's own
-    :param flair_style: The colour of the button of the flair (one of BUTTON_STYLES). The button is
-    never without colour: it is DEFAULT_FLAIR_STYLE if this is None
-    :param stack_media: True to put the media one under the other, each of them whole. False for a
-    slideshow, where they are swiped, but Telegram shows them in a box of a size that is not theirs
+    :param flair_style: The colour of the button of the flair (one of BUTTON_STYLES), None for
+    Telegram's own
+    :param stack_media: False (the default) to put the media in a slideshow, where they are swiped.
+    Telegram shows every picture of a slideshow in a box of a fixed height and fills it, so the pictures
+    are made to fit that box before they are sent (reddit_media_utils.fit_photo_to_slideshow), and
+    none of them is cut. True to put the media one under the other instead, each of them whole
     :return: The blocks, in the order of the message
     """
 
@@ -1032,7 +1443,7 @@ def build_rich_blocks_versions(
     max_description_length: int | None = None,
     button_style: str | None = None,
     flair_style: str | None = None,
-    stack_media: bool = True,
+    stack_media: bool = False,
 ) -> list[list[dict]]:
     """
     Build the rich message of a post, and shorter versions of it for Telegram to take if it

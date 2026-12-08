@@ -114,15 +114,9 @@ SHOW_USER_STATUS_CREW_ABILITIES = "\n\n*توانایی‌های خدمه*{}"
 NOT_ALLOWED_TO_VIEW_REPLIED_STATUS = (
     "شما فقط می‌توانید وضعیت کسانی که رتبه پایین‌تری از شما دارند را ببینید.\n\nرتبه {}: {}\nرتبه {}: {}"
 )
-# The quote is broken into short lines on purpose (every line is under 30 characters), so that it
-# cannot make the message wider than the bounty poster above it (see phrases_en.py). Every line starts
-# with a Persian word, so each one is laid out right to left
 SHOW_USER_STATUS_DAILY_REWARD = (
-    "\n\n>یک جایزه روزانه در انتظار"
-    "\n>شماست، برای دریافت آن"
-    f"\n>از {CommandName.DAILY_REWARD.get_non_formatted()} در پیام خصوصی"
-    "\n>با ربات یا در یک گروه"
-    "\n>استفاده کنید!"
+    f"\n\n>یک جایزه روزانه در انتظار شماست، برای دریافت آن از {CommandName.DAILY_REWARD.get_non_formatted()} در"
+    " پیام خصوصی با ربات یا در یک گروه استفاده کنید!"
 )
 ROOKIE_STATUS_PRIVATE_CHAT_ONLY = "تازه‌کارها فقط می‌توانند وضعیت خود را در پیام خصوصی مشاهده کنند"
 PRISONER_STATUS_PRIVATE_CHAT_ONLY = "زندانی‌ها فقط می‌توانند وضعیت خود را در پیام خصوصی مشاهده کنند"

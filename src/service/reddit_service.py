@@ -9,16 +9,21 @@ none of them has a post that is new, r/OnePiecePowerScaling and r/onepiecetheori
 order, REDDIT_FALLBACK_SUBREDDITS), so that there is a post at the time of the timer.
 
 A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the flair
-of the post as a small button (REDDIT_POST_FLAIR_STYLES), the media (each of them whole, one under the
-other: REDDIT_POST_MEDIA_LAYOUT), the description in a block that opens with "Show Description" (as
-long as the message can have it: 32,768 characters) and a button with the link of the post, whose
-colour is not the same in every post (REDDIT_POST_BUTTON_STYLES: primary and danger). It goes through
+of the post as a small button (REDDIT_POST_FLAIR_STYLES), the media (a slideshow when there is more
+than one, with each picture whole inside it: REDDIT_POST_MEDIA_LAYOUT; one under the other for the
+posts that are a spoiler, REDDIT_POST_SPOILER_MEDIA_LAYOUT), the description in a block
+that opens with "Show Description" (as long as the message can have it: 32,768 characters) and a
+button with the link of the post, whose colour is not the same in every post
+(REDDIT_POST_BUTTON_STYLES: default, primary, danger and success; the flair button has one of the
+same at random). The post of a timer is read again from its own page before it is sent, because
+the list of hot posts has not always all that a post has (its pictures, its spoiler flag). It goes through
 Telethon (MTProto) like every other message of the bot, with context.bot.send_rich_message, and
-with all of its media uploaded from files: the pictures and the GIFs are downloaded here (a picture
-is made smaller if it is too big, and every place where it can be is tried before it is given up
-on), the videos are put together here with their sound and their subtitles written on the picture
-(reddit_media_utils.py), because the file that the post has for the video is the picture alone, and
-the video that a post shares from YouTube and other sites is downloaded and sent instead of the link.
+with all of its media uploaded from files: the pictures and the GIFs are downloaded here (always the
+best quality that the post has, and a picture is made smaller only if Telegram would not take it; every
+place where it can be is tried before it is given up on), the videos are put together here with their
+sound and their subtitles written on the picture (reddit_media_utils.py), because the file that the post
+has for the video is the picture alone, and the video that a post shares from YouTube and other sites is
+downloaded and sent instead of the link.
 
 The media that a post is sent without (it is gone, or can't be downloaded) is not a reason to not send
 it, and it is not lost without a word either: the error chat is told, once for each post, what was
@@ -41,7 +46,7 @@ import os
 import random
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import asyncpraw
 import asyncprawcore.exceptions as reddit_errors
@@ -74,6 +79,9 @@ from src.utils.reddit_media_utils import (
     download_animation,
     download_external_video,
     download_photo,
+    fit_animation,
+    fit_photo_to_slideshow,
+    make_video_thumbnail,
     prepare_reddit_video,
     probe_video,
 )
@@ -112,9 +120,9 @@ MAX_MEDIA_FAILURES_PER_POST = 3
 # The error chat is told once per this many seconds, for each post, what the post was sent without
 REPORT_MEDIA_PROBLEMS_EVERY_SECONDS = 24 * 60 * 60
 
-# The colours that the button with the link of a post can have (the setting may name others, and they
-# are left out)
-LINK_BUTTON_STYLES = ("primary", "danger")
+# What the settings of the colours (REDDIT_POST_BUTTON_STYLES, REDDIT_POST_FLAIR_STYLES) say for the
+# colour that Telegram gives a button when it is not told one
+DEFAULT_STYLE = "default"
 
 # How many of the hot posts of a subreddit are looked at
 HOT_POSTS_LIMIT = 10
@@ -167,6 +175,8 @@ class _MediaPlan:
     height: int | None = None
     duration: int | None = None
     is_dropped: bool = False
+    # The picture that Telegram shows of a video or a GIF before it plays it (a file that is made)
+    thumbnail_path: str | None = None
 
     def __post_init__(self):
         self.width = self.item.width
@@ -318,38 +328,57 @@ def _get_max_description_length() -> int:
         return DEFAULT_MAX_DESCRIPTION_LENGTH
 
 
+def _get_styles(setting: Env.Environment) -> list[str]:
+    """
+    Get the colours that a setting says a button can have
+    :param setting: REDDIT_POST_BUTTON_STYLES or REDDIT_POST_FLAIR_STYLES
+    :return: The colours of it that a button can have (default, primary, danger, success), or all of
+    them if the setting has none
+    """
+
+    allowed = (DEFAULT_STYLE, *BUTTON_STYLES)
+    styles = [style.strip().lower() for style in setting.get_list()]
+    valid_styles = [style for style in styles if style in allowed]
+
+    if not valid_styles:
+        logging.error(f"{setting.name} has no colour of {', '.join(allowed)}, using all of them")
+        return list(allowed)
+
+    return valid_styles
+
+
 def _get_button_styles() -> list[str]:
     """
     Get the colours that the button with the link of a post has, one after the other
-    :return: The colours of the setting that this button can have (primary and danger: it is never
-    success), or both of them if the setting has none
+    :return: The colours of the setting that a button can have (default, primary, danger, success),
+    or all of them if the setting has none
     """
 
-    styles = [style.strip().lower() for style in Env.REDDIT_POST_BUTTON_STYLES.get_list()]
-    valid_styles = [style for style in styles if style in LINK_BUTTON_STYLES]
+    return _get_styles(Env.REDDIT_POST_BUTTON_STYLES)
 
-    if not valid_styles:
-        logging.error(
-            "REDDIT_POST_BUTTON_STYLES has no colour of "
-            + ", ".join(LINK_BUTTON_STYLES)
-            + ", using all of them"
-        )
-        return list(LINK_BUTTON_STYLES)
 
-    return valid_styles
+def _get_flair_styles() -> list[str]:
+    """
+    Get the colours that the button of the flair of a post can have
+    :return: The colours of the setting that a button can have (default, primary, danger, success),
+    or all of them if the setting has none
+    """
+
+    return _get_styles(Env.REDDIT_POST_FLAIR_STYLES)
 
 
 # The colour that the button of the last post had (only while the bot runs)
 _last_button_style: str | None = None
 
 
-def _get_button_style() -> str:
+def _get_button_style() -> str | None:
     """
     Get the colour of the button of the next post: not the one of the one before it, so that the
     colour changes with each post. They go in the order of the setting, by the posts that were
     remembered (which are not lost when the bot restarts), and the one that the last post had is
     never repeated
-    :return: The colour
+    :return: The colour, None for the one that Telegram gives a button that is not told one (the
+    colour that the setting calls default)
     """
 
     global _last_button_style
@@ -366,44 +395,43 @@ def _get_button_style() -> str:
         index = (index + 1) % len(styles)
 
     _last_button_style = styles[index]
-    return _last_button_style
+    return None if _last_button_style == DEFAULT_STYLE else _last_button_style
 
 
-def _get_flair_style() -> str:
+def _get_flair_style() -> str | None:
     """
-    Get the colour of the button of the flair of the next post: one of the setting, at random. The
-    button of a flair is never without colour (it would not be the small coloured button of a menu)
-    :return: The colour
+    Get the colour of the button of the flair of the next post: one of the setting, at random
+    :return: The colour, None for the one that Telegram gives a button that is not told one (the
+    colour that the setting calls default)
     """
 
-    styles = [style.strip().lower() for style in Env.REDDIT_POST_FLAIR_STYLES.get_list()]
-    valid_styles = [style for style in styles if style in BUTTON_STYLES]
-
-    if not valid_styles:
-        logging.error(
-            "REDDIT_POST_FLAIR_STYLES has no colour of "
-            + ", ".join(BUTTON_STYLES)
-            + ", using all of them"
-        )
-        valid_styles = list(BUTTON_STYLES)
-
-    return random.choice(valid_styles)
+    style = random.choice(_get_flair_styles())
+    return None if style == DEFAULT_STYLE else style
 
 
-def _should_stack_media() -> bool:
+def _should_stack_media(post: RedditPost, media_count: int) -> bool:
     """
     Check how the media of a post that has more than one is shown
+    :param post: The post. The ones that are a spoiler have a setting of their own
+    :param media_count: How many media the post is sent with
     :return: True to put them one under the other (each of them whole), False for a slideshow
     """
 
-    layout = (Env.REDDIT_POST_MEDIA_LAYOUT.get() or "").strip().lower()
-    if layout == "slideshow":
-        return False
+    setting = (
+        Env.REDDIT_POST_SPOILER_MEDIA_LAYOUT
+        if post.is_spoiler and media_count > 1
+        else Env.REDDIT_POST_MEDIA_LAYOUT
+    )
 
-    if layout not in ("", "stacked"):
-        logging.error("REDDIT_POST_MEDIA_LAYOUT is not stacked or slideshow, using stacked")
+    # (a setting that is set to nothing is the one that it has by default)
+    layout = (setting.get() or "").strip().lower() or str(setting.default_value)
+    if layout == "stacked":
+        return True
 
-    return True
+    if layout != "slideshow":
+        logging.error(f"{setting.name} is not slideshow or stacked, using slideshow")
+
+    return False
 
 
 async def _send_post_of_subreddit(
@@ -446,7 +474,9 @@ async def _send_post_of_subreddit(
         ):
             continue
 
-        if await _send_submission(context, destination, submission, state):
+        # (the post is read again from its own page before it is sent: what reddit puts in a list of
+        # posts is not always all that the post has)
+        if await _send_submission(context, destination, submission, state, connection):
             return True
 
         if state.should_stop:
@@ -478,8 +508,62 @@ def _count_failure(state: _RunState, short_link: str, who: str, error: Exception
         state.should_stop = True
 
 
+async def _reload_post(connection: asyncpraw.Reddit, submission, post: RedditPost) -> RedditPost:
+    """
+    Get a post again from its own page, which has all that the post has. The one that is in a list of
+    posts (the hot ones of a subreddit) is what reddit puts in the list, and it is not known that it is
+    all of it: a post that has pictures, or is a spoiler, may come without them. What the two say that
+    is not the same is logged, because it is the only place where it would be seen
+    :param connection: The connection to reddit
+    :param submission: The post as the list had it (a Submission of asyncpraw)
+    :param post: What the bot made of it
+    :return: The post as its page has it. The one that was made of the list if the page can't be got:
+    a post is not lost for it
+    """
+
+    post_id = getattr(submission, "id", None)
+    if not post_id:
+        return post
+
+    try:
+        full_post = extract_post(await connection.submission(id=post_id))
+    except Exception as e:
+        logging.warning(
+            f"Reddit post {post.short_link} could not be read again from its page"
+            f" ({describe_error(e)}), it is sent as the list has it"
+        )
+        return post
+
+    # A post is a spoiler if one of the two says that it is (the one that hides what it should not is
+    # the mistake that is noticed)
+    full_post.is_spoiler = full_post.is_spoiler or post.is_spoiler
+
+    # What the page of the post has is what is used, unless it has no media and the list had
+    if not full_post.media and post.media:
+        logging.warning(
+            f"Reddit post {post.short_link}: its page has no media and the list had {len(post.media)},"
+            " the list is used"
+        )
+        post.is_spoiler = full_post.is_spoiler
+        return post
+
+    if len(full_post.media) != len(post.media) or full_post.is_spoiler != post.is_spoiler:
+        logging.warning(
+            f"Reddit post {post.short_link}: the list said {len(post.media)} media"
+            f"{', spoiler' if post.is_spoiler else ''} and its page says {len(full_post.media)}"
+            f"{', spoiler' if full_post.is_spoiler else ''}, the page is used"
+            f" (the list: {post.media_shape})"
+        )
+
+    return full_post
+
+
 async def _send_submission(
-    context: ContextTypes.DEFAULT_TYPE, destination: _Destination, submission, state: _RunState
+    context: ContextTypes.DEFAULT_TYPE,
+    destination: _Destination,
+    submission,
+    state: _RunState,
+    reload_with: asyncpraw.Reddit | None = None,
 ) -> bool:
     """
     Send a post, and remember it (or the reason that it was not sent, when it is not going away)
@@ -487,6 +571,9 @@ async def _send_submission(
     :param destination: Where to send the post
     :param submission: The post (a Submission of asyncpraw)
     :param state: What happened in the run so far
+    :param reload_with: The connection to reddit to read the post again from its own page, for a post
+    that comes from a list of posts (None for one that was got from its page, as the ones of the links
+    are: there is nothing more to read)
     :return: True if the post was sent
     :raises TelegramError: If Telegram does not take messages of the bot (it was removed from the
     group...), which is for whoever runs the bot to see
@@ -501,8 +588,11 @@ async def _send_submission(
         _remember_post(short_link, None)
         return False
 
+    if reload_with is not None:
+        post = await _reload_post(reload_with, submission, post)
+
     try:
-        message_id = await _send_post(context, destination, post)
+        message_id = await _send_post(context, destination, post, reload_with is not None)
     except BadRequest as bad_request:
         logging.error(f"Error sending reddit post {short_link}: {bad_request}")
         # Without this, a post that fails for a non-transient reason (e.g. Telegram
@@ -612,13 +702,19 @@ def _remember_post(short_link: str, message_id: int | None) -> None:
 
 
 async def _send_post(
-    context: ContextTypes.DEFAULT_TYPE, destination: _Destination, post: RedditPost
+    context: ContextTypes.DEFAULT_TYPE,
+    destination: _Destination,
+    post: RedditPost,
+    can_try_later: bool = True,
 ) -> int | None:
     """
     Send a post, as a rich message, or as the bot sent them before if Telegram doesn't take it
     :param context: Context of callback
     :param destination: Where to send the post
     :param post: The post
+    :param can_try_later: True if the post is tried again in a next run when its media can't be got
+    for now. False for the ones that are not (the post of a link is asked for once): it is sent
+    without the media that it does not have
     :return: The id of the message that was sent, None if Telegram didn't say it
     :raises BadRequest: If Telegram doesn't take the post in any way
     :raises TimedOut, NetworkError, RetryAfter, TelegramError: If Telegram fails
@@ -630,13 +726,19 @@ async def _send_post(
     problems: list[str] = []
 
     try:
+        await _check_unread_media(context, post, problems, can_try_later)
         await _prepare_videos(post, plans, temp_paths, problems)
         await _download_media(post, plans, temp_paths, problems)
+
+        # How the media is shown is known when what could not be got is left out of it
+        stack_media = _should_stack_media(post, _count_media(plans))
+        await _fit_media(post, plans, temp_paths, stack_media)
         await _probe_media(plans)
+        await _make_thumbnails(post, plans, temp_paths)
         await _report_media_problems(context, post, problems)
 
         try:
-            return await _send_rich_message(context, destination, post, plans)
+            return await _send_rich_message(context, destination, post, plans, stack_media)
         except BadRequest as e:
             logging.error(
                 f"Telegram did not take the rich message of reddit post {post.short_link} ({e}),"
@@ -719,7 +821,10 @@ def _drop_media(
 
 
 async def _report_media_problems(
-    context: ContextTypes.DEFAULT_TYPE, post: RedditPost, problems: list[str]
+    context: ContextTypes.DEFAULT_TYPE,
+    post: RedditPost,
+    problems: list[str],
+    header: str | None = None,
 ) -> None:
     """
     Tell the error chat what a post is sent without, and what was left out of its media (the
@@ -729,6 +834,8 @@ async def _report_media_problems(
     :param context: Context of callback
     :param post: The post
     :param problems: What was left out, and why
+    :param header: What the message says before the problems, if it is not that the post is sent with
+    them
     :return: None
     """
 
@@ -746,12 +853,164 @@ async def _report_media_problems(
 
     try:
         await context.bot.report_error(
-            f"Reddit post {post.short_link} is sent with problems with its media:\n"
+            (header or f"Reddit post {post.short_link} is sent with problems with its media:")
+            + "\n"
             + "\n".join(f"- {problem}" for problem in problems)
         )
     except Exception:
         # Reporting is never a reason to not send the post
         logging.exception("Could not tell the error chat about the media of a reddit post")
+
+
+async def _check_unread_media(
+    context: ContextTypes.DEFAULT_TYPE,
+    post: RedditPost,
+    problems: list[str],
+    can_try_later: bool,
+) -> None:
+    """
+    Deal with a post that reddit says has media, none of which could be read from what it sent (not
+    even in the page of the post): a post that is sent without its pictures, which are what it is
+    about, is a post that goes wrong without anyone knowing. The error chat is told what reddit sent,
+    which is what tells why, and the post is tried again in the next runs (the pictures of a post
+    may not be processed yet), and sent without the media if it keeps being so
+    :param context: Context of callback
+    :param post: The post
+    :param problems: What the post is sent without, to which this is added when it is sent
+    :param can_try_later: False if the post is not tried again in a next run
+    :return: None
+    :raises _TransientMediaError: If the post is to be tried again in a next run
+    """
+
+    if not post.unread_media:
+        return
+
+    problem = (
+        f"reddit says that the post has {post.unread_media}, but none of it could be read"
+        f" ({post.media_shape})"
+    )
+    logging.warning(f"Reddit post {post.short_link}: {problem}")
+
+    if can_try_later and _count_media_failure(post.short_link):
+        await _report_media_problems(
+            context,
+            post,
+            [problem],
+            f"Reddit post {post.short_link} is not sent yet, its media could not be read (it is tried"
+            f" again in the next runs, and sent without it if it keeps failing):",
+        )
+        raise _TransientMediaError(problem)
+
+    problems.append(problem)
+
+
+def _count_media(plans: list[_MediaPlan]) -> int:
+    """
+    Count the media of a post that are sent
+    :param plans: The media of the post
+    :return: How many have a file and were not left out
+    """
+
+    return sum(1 for plan in plans if not plan.is_dropped and plan.path is not None)
+
+
+def _replace_temp_path(temp_paths: list[str], old_path: str, new_path: str) -> None:
+    """
+    Put the file that was made of a temporary file where it was in the list of the ones to remove
+    (the first one is removed by whoever makes the second)
+    :param temp_paths: The temporary files
+    :param old_path: The file that is gone
+    :param new_path: The file that took its place
+    :return: None
+    """
+
+    if old_path in temp_paths:
+        temp_paths[temp_paths.index(old_path)] = new_path
+    else:
+        temp_paths.append(new_path)
+
+
+async def _fit_media(
+    post: RedditPost, plans: list[_MediaPlan], temp_paths: list[str], stack_media: bool
+) -> None:
+    """
+    Make the media of a post the shape in which Telegram shows it whole: the pictures of a slideshow
+    are put in the middle of a box that has the shape of the frame of one (Telegram fills the frame with
+    each picture and cuts what goes out of it, so a picture that is not of that shape would be cut), and
+    what is sent as a GIF is made no bigger than what the apps of Telegram take for one. What can't be
+    made is sent as it is: it is not a reason to leave a media out. In a thread, as it is work
+    :param post: The post
+    :param plans: The media of the post
+    :param temp_paths: The temporary files, in which the ones that are made take the place of the ones
+    that they are made of
+    :param stack_media: True if the media is shown one under the other (no slideshow)
+    :return: None
+    """
+
+    is_slideshow = _count_media(plans) > 1 and not stack_media
+
+    for plan in plans:
+        if plan.is_dropped or plan.path is None:
+            continue
+
+        if plan.item.kind == PHOTO and is_slideshow:
+            fit = fit_photo_to_slideshow
+        elif plan.item.kind == ANIMATION:
+            fit = fit_animation
+        else:
+            continue
+
+        try:
+            fitted_path = await asyncio.to_thread(fit, plan.path)
+        except Exception as e:
+            logging.warning(
+                f"Reddit post {post.short_link}: {_get_media_name(plans, plan)} is sent as it is,"
+                f" it could not be fitted ({describe_error(e)})"
+            )
+            continue
+
+        if fitted_path != plan.path:
+            _replace_temp_path(temp_paths, plan.path, fitted_path)
+            plan.path = fitted_path
+
+
+async def _make_thumbnails(
+    post: RedditPost, plans: list[_MediaPlan], temp_paths: list[str]
+) -> None:
+    """
+    Make the picture that Telegram shows of each video and GIF before it plays it (a video that has no
+    one is a blank block). A frame of the video that has something in it. A video that has no thumbnail
+    is sent anyway. In a thread, as it is work
+    :param post: The post
+    :param plans: The media of the post
+    :param temp_paths: The temporary files, to which the thumbnails are added
+    :return: None
+    """
+
+    for plan in plans:
+        if plan.is_dropped or plan.path is None or plan.item.kind == PHOTO:
+            continue
+
+        try:
+            thumbnail_path = await asyncio.to_thread(
+                make_video_thumbnail, plan.path, plan.duration
+            )
+        except Exception as e:
+            logging.warning(
+                f"Reddit post {post.short_link}: no thumbnail for {_get_media_name(plans, plan)}"
+                f" ({describe_error(e)})"
+            )
+            continue
+
+        if thumbnail_path is None:
+            logging.warning(
+                f"Reddit post {post.short_link}: no thumbnail for {_get_media_name(plans, plan)},"
+                " it is sent without one"
+            )
+            continue
+
+        temp_paths.append(thumbnail_path)
+        plan.thumbnail_path = thumbnail_path
 
 
 async def _prepare_videos(
@@ -815,6 +1074,12 @@ async def _prepare_videos(
             f"{'' if video.has_audio else 'out'} sound and {video.subtitle_count} subtitles"
         )
 
+        # What has sound is not a GIF (a GIF has none, and what is sent as one is played without it),
+        # whatever it was taken for: it is sent as the video that it is
+        if video.has_audio and plan.item.kind == ANIMATION:
+            logging.info(f"Reddit post {post.short_link}: it has sound, so it is sent as a video")
+            plan.item = replace(plan.item, kind=VIDEO)
+
 
 async def _download_external_video(
     post: RedditPost,
@@ -843,6 +1108,7 @@ async def _download_external_video(
             MAX_VIDEO_BYTES,
             Env.YTDLP_COOKIES_FILE.get_or_none() or None,
             Env.YTDLP_PROXY.get_or_none() or None,
+            Env.YTDLP_COOKIES.get_or_none() or None,
         )
     except (RedditMediaError, OSError) as e:
         _drop_media(
@@ -907,6 +1173,25 @@ async def _download_media(
         temp_paths.append(path)
         plan.path = path
 
+        # (what each media was and how big it came is what tells why a picture is shown as it is)
+        logging.info(
+            f"Reddit post {post.short_link}: {_get_media_name(plans, plan)} downloaded,"
+            f" {_get_file_size(path) // 1024} KB (reddit says {plan.width}x{plan.height})"
+        )
+
+
+def _get_file_size(path: str) -> int:
+    """
+    Get the size of a file
+    :param path: The file
+    :return: Its bytes, 0 if it can't be read
+    """
+
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
 
 async def _probe_media(plans: list[_MediaPlan]) -> None:
     """
@@ -932,6 +1217,7 @@ async def _send_rich_message(
     destination: _Destination,
     post: RedditPost,
     plans: list[_MediaPlan],
+    stack_media: bool | None = None,
 ) -> int | None:
     """
     Send the rich message of a post
@@ -939,6 +1225,8 @@ async def _send_rich_message(
     :param destination: Where to send the post
     :param post: The post
     :param plans: The media of the post, the ones that couldn't be got are left out
+    :param stack_media: True to put the media one under the other, False for a slideshow (what the
+    pictures were made for). None to decide it from the settings
     :return: The id of the message that was sent, None if Telegram didn't say it
     :raises BadRequest: If Telegram doesn't take the message
     :raises TimedOut, NetworkError, RetryAfter, TelegramError: If Telegram fails
@@ -953,7 +1241,12 @@ async def _send_rich_message(
 
         name = f"media{index}"
         files.append(
-            RichMessageFile(name, plan.path, name + os.path.splitext(plan.path)[1].lower())
+            RichMessageFile(
+                name,
+                plan.path,
+                name + os.path.splitext(plan.path)[1].lower(),
+                thumbnail_path=plan.thumbnail_path,
+            )
         )
         media.append(
             RichMedia(
@@ -970,7 +1263,8 @@ async def _send_rich_message(
     max_description_length = _get_max_description_length()
     button_style = _get_button_style()
     flair_style = _get_flair_style() if post.flair else None
-    stack_media = _should_stack_media()
+    if stack_media is None:
+        stack_media = _should_stack_media(post, len(media))
 
     # Reading a description that is long is work, which is not done where the bot stands still
     versions = await asyncio.to_thread(

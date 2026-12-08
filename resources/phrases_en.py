@@ -114,15 +114,9 @@ SHOW_USER_STATUS_CREW_ABILITIES = "\n\n*Crew Abilities*{}"
 NOT_ALLOWED_TO_VIEW_REPLIED_STATUS = (
     "You can only view the status of those who rank below you.\n\n{} rank: {}\n{} rank: {}"
 )
-# The quote is broken into short lines on purpose (every line is under 30 characters). Under the bounty
-# poster, Telegram makes the message as wide as its widest line, and when that is wider than the poster
-# it stretches the poster to fit and cuts its top and bottom off. A long one-line quote did exactly that
-# in private chats (groups have narrower bubbles, so it did not show there)
 SHOW_USER_STATUS_DAILY_REWARD = (
-    "\n\n>You have a daily reward"
-    f"\n>awaiting, use {CommandName.DAILY_REWARD.get_non_formatted()} in"
-    "\n>private chat with the Bot"
-    "\n>or in a group to claim it!"
+    f"\n\n>You have a daily reward awaiting, use {CommandName.DAILY_REWARD.get_non_formatted()} in"
+    " private chat with the Bot or in a group to claim it!"
 )
 ROOKIE_STATUS_PRIVATE_CHAT_ONLY = "Rookies can only view their status in Private Chat"
 PRISONER_STATUS_PRIVATE_CHAT_ONLY = "Prisoners can only view their status in Private Chat"

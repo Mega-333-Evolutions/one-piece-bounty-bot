@@ -136,6 +136,9 @@ class RichMessageFile(NamedTuple):
     path: str
     file_name: str | None = None
     content_type: str | None = None
+    # The picture that Telegram shows of a video or a GIF before it plays (a JPEG of 320 pixels at
+    # most and 200 KB at most). A video that has none is a blank block until it is downloaded
+    thumbnail_path: str | None = None
 
 
 class MediaSpec(NamedTuple):
@@ -569,13 +572,17 @@ def build_input_rich_message(
 
 
 def _get_document_media(
-    input_file: types.TypeInputFile, file: RichMessageFile, spec: MediaSpec
+    input_file: types.TypeInputFile,
+    file: RichMessageFile,
+    spec: MediaSpec,
+    thumbnail: types.TypeInputFile | None = None,
 ) -> types.InputMediaUploadedDocument:
     """
     Get what Telegram is told about a file that is a video or an animation
     :param input_file: The file, as it was uploaded
     :param file: The file
     :param spec: The media that it is, as its block says
+    :param thumbnail: The picture that is shown of it before it plays, as it was uploaded
     :return: The media to upload
     """
 
@@ -605,6 +612,7 @@ def _get_document_media(
         mime_type=mime_type,
         attributes=attributes,
         nosound_video=True if is_animation else None,
+        thumb=thumbnail,
     )
 
 
@@ -643,6 +651,32 @@ def _get_uploaded_from_result(result, spec: MediaSpec) -> UploadedMedia:
     )
 
 
+async def _upload_thumbnail(client, file: RichMessageFile) -> types.TypeInputFile | None:
+    """
+    Upload the picture that is shown of a video before it plays. It is not a reason to not send the
+    video: without it the video is a blank block until it is downloaded, which is a lesser harm than
+    a post that is not sent
+    :param client: The Telethon client
+    :param file: The file of the video
+    :return: The picture, as it was uploaded. None if the video has none, or it could not be uploaded
+    """
+
+    if not file.thumbnail_path:
+        return None
+
+    try:
+        return await asyncio.wait_for(
+            client.upload_file(file.thumbnail_path, file_name=f"{file.name}-thumbnail.jpg"),
+            REQUEST_TIMEOUT_SECONDS,
+        )
+    except Exception as error:  # (asyncio.TimeoutError, OSError, the errors of Telegram...)
+        logger.warning(
+            f"The picture of the media {file.name} could not be uploaded, it is sent without it:"
+            f" {type(error).__name__}: {error}"
+        )
+        return None
+
+
 async def _upload_media(client, peer, file: RichMessageFile, spec: MediaSpec) -> UploadedMedia:
     """
     Upload a file, and have Telegram make a media of it (which is not sent to the chat: the message
@@ -672,7 +706,8 @@ async def _upload_media(client, peer, file: RichMessageFile, spec: MediaSpec) ->
         if spec.kind == PHOTO:
             media = types.InputMediaUploadedPhoto(file=input_file)
         else:
-            media = _get_document_media(input_file, file, spec)
+            thumbnail = await _upload_thumbnail(client, file)
+            media = _get_document_media(input_file, file, spec, thumbnail)
 
         result = await asyncio.wait_for(
             client(functions.messages.UploadMediaRequest(peer=peer, media=media)),
