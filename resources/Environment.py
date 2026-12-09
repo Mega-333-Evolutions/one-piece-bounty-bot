@@ -253,7 +253,7 @@ REDDIT_POST_MEDIA_LAYOUT = Environment("REDDIT_POST_MEDIA_LAYOUT", default_value
 # spoiler on the pictures of a slideshow. "slideshow" to put them in one that is swiped, which is what
 # REDDIT_POST_MEDIA_LAYOUT says for the other posts
 REDDIT_POST_SPOILER_MEDIA_LAYOUT = Environment(
-    "REDDIT_POST_SPOILER_MEDIA_LAYOUT", default_value="stacked"
+    "REDDIT_POST_SPOILER_MEDIA_LAYOUT", default_value="slideshow"
 )
 # Write the subtitles of the videos of the reddit posts on their picture (hard subtitles: they are in
 # every player, and can't be turned off). It makes the bot encode the picture of a video that has
