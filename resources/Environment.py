@@ -230,9 +230,10 @@ REDDIT_POST_MAX_DESCRIPTION_LENGTH = Environment(
     "REDDIT_POST_MAX_DESCRIPTION_LENGTH", default_value="32768"
 )
 # The colours of the button with the link of a reddit post (default, primary, danger, success),
-# separated by |. "default" is the colour that Telegram gives a button when it is not told one. Every
-# post has the next one of them, so that the colour changes with each post. Only one makes them all
-# the same
+# separated by |. "default" is the colour that Telegram gives a button when it is not told one: a
+# small button inside a text, like the one of the flair (a button of a row of buttons that is not told
+# one is grey). The others are the button of a row, in the center. Every post has the next one of
+# them, so that the colour changes with each post. Only one makes them all the same
 REDDIT_POST_BUTTON_STYLES = Environment(
     "REDDIT_POST_BUTTON_STYLES", default_value="default|primary|danger|success"
 )
@@ -249,9 +250,8 @@ REDDIT_POST_FLAIR_STYLES = Environment(
 # (one under the other, each of them whole)
 REDDIT_POST_MEDIA_LAYOUT = Environment("REDDIT_POST_MEDIA_LAYOUT", default_value="slideshow")
 # The same, for the posts that are a spoiler (their pictures are covered by Telegram's spoiler, each
-# of them by its own): "stacked" by default, because it is not known that Telegram shows the cover of a
-# spoiler on the pictures of a slideshow. "slideshow" to put them in one that is swiped, which is what
-# REDDIT_POST_MEDIA_LAYOUT says for the other posts
+# of them by its own): "slideshow" by default, as for the other posts (one that is swiped sideways).
+# "stacked" to put them one under the other, each of them whole, which is what it was before
 REDDIT_POST_SPOILER_MEDIA_LAYOUT = Environment(
     "REDDIT_POST_SPOILER_MEDIA_LAYOUT", default_value="slideshow"
 )

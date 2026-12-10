@@ -4367,6 +4367,7 @@ and the address; the post without a description has no block).
   not what the bot calls default). The style is left out; the bot does not send an empty style object.
 - **Not verified: that this is the circled pill of your demo.** From your screenshot it is a button with a light blue tint, and a button with no style is what a bot has to
   send to get the one that the app draws by itself, but I can't see your phone. If it is not the one, tell me what the demo bot sends for that button and I change it.
+  **This was wrong, and Round 15 (2) corrects it:** on the rows of buttons that the link had, a button with no style is grey, and the blue one is the button inside a line of text, which is what `default` is for the link now.
 - Other words in the settings: `default`, `primary`, `danger`, `success`, in any case, separated by `|`; any other word is ignored, and a setting with none of them is logged
   as an ERROR and all four are used.
 
@@ -4521,6 +4522,132 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
   a block is not something that the bot controls.
 - The poster of /status in a private chat can be cut again (3).
 
+## Round 15 (Dec 8 to Dec 10): the leaderboards that were not sent on Sunday, the link button with the tint of the flair, the Delete button of /join and /invite in primary, and the spoiler gallery as a slideshow
+
+This is zip 34: **all the files that changed against zip 33** (8 files of the code and these notes), so it replaces zip 33. It corrects one thing of Round 14 (item 2: what the `default`
+colour of the button with the link is) and changes one default of it (item 4).
+
+What you asked, in the order of your messages:
+
+1. (Dec 8) The global and the local leaderboards were not sent at 00:00 IST on Sunday: find why and fix it.
+2. (Dec 8, twice) The button with the link of the Reddit post is colourless; it must have the colour of the flair button ("I don't want colourless buttons"), as
+   `<tg-button type="url" url="...">Reddit Post Link</tg-button>`.
+3. (Dec 8, with a recording) Reddit says "GIF", the media that the bot sent says "Video" when it is opened, and the media of Nico Robin says "GIF": why can't the bot say it too, is it not
+   possible to know with Reddit's API that a media is a GIF?
+4. (Dec 8) The Delete button of the two messages of the crews (the invitation of /invite and the request of /join) in primary, in English and in Persian.
+5. (Dec 8) A post with a YouTube link still has the problem with its media (the message of the error chat that you pasted).
+6. (Dec 9) The default of `REDDIT_POST_SPOILER_MEDIA_LAYOUT` is `slideshow`.
+
+### 1. Why the leaderboards were not sent (`_jobqueue.py`)
+
+- **What your log shows.** At Sunday 6 Dec, 00:00 IST, seven jobs have the same line, `Run time of job "..." was missed by 0:00:01.09...` (they differ by about a millisecond, so they all started together): `timer_send_leaderboard`,
+  `reset_can_change_region`, `reddit_post_one_piece`, `end_inactive_games`, `send_scheduled_predictions`, `refresh_active_predictions_group_message` and `FIGHT_PLUNDER_SCOUT_COUNT_DECREASE`. The leaderboard was one of them.
+  That line is the scheduler's own (APScheduler): **a job that starts more than `misfire_grace_time` after its time is skipped, and it is not tried again until its next time**, which is a week
+  later for the leaderboard. The bot did not set it, so it was APScheduler's own value: **1 second**.
+- **Why a job started late.** The jobs start one after the other on the event loop, and the jobs of the bot work with the database without giving the loop back. At Sunday 00:00:00 **14 jobs are due
+  at the same moment**, so the last ones started more than a second late. Your log fits that: all seven started together, 1.09 seconds after their time, as if something had held the loop for that long just before them.
+  **What held it is not known**: the log does not say it, and any job that works with the database in the loop does the same (my guess is the first job that opens the connection to the database,
+  but it is a guess). The old line was also **not reported**: `main.py` sets `propagate = False` on that scheduler logger, so it came out of the console with no time and never reached the error chat. That is why nothing told you.
+- **Reproduced** with the job queue of the bot and the 14 jobs that it really has at that time, with a first job that holds the loop for 1.2 seconds (a stand-in for the unknown one): **the old queue ran 1 job and skipped 13, the leaderboard among them;
+  the new one runs all 14** (`tests/r15/repro_skipped_jobs.py`, not in the zip).
+- **What changed** (only `JobQueue`, so every timer of the bot gets it):
+  - `MISFIRE_GRACE_SECONDS = 3600`: a job that is late up to an hour still runs. `coalesce` is on: a job that was due several times while the loop was busy runs **once**, not once for each time.
+  - A job that is skipped anyway (more than an hour late) is now **logged as an ERROR with its name, the time it was due, how late it was and when it runs next, and sent to the error chat**.
+- **The leaderboard of 6 Dec was not sent, and nothing sends it now.** The next one is Sunday 13 Dec, 00:00 IST. To send the missed one: set `SHOULD_RUN_ON_STARTUP_SEND_LEADERBOARD=True` for **one** start (the timer runs once when the bot starts) and
+  take it off after. I did not turn it on: it posts to every group at once. The same for `reset_can_change_region`, which was skipped too (`SHOULD_RUN_ON_STARTUP_RESET_CAN_CHANGE_REGION`). The Reddit post of 00:00 was skipped as well; the next one came at 02:00.
+- **What this does not cover.** (a) If the bot is **not running** at 00:00 (a restart or a new deploy at that time), the job is lost as before: the schedule is kept in memory only. (b) The loop is still held for about a second at
+  that moment, by something that I did not find; it makes every message of that second wait. (c) **Not verified on your host**: only the next Sunday shows it. If a job is skipped anyway, the error chat tells it now.
+
+### 2. The button with the link has the tint of the flair (`rich_message_utils.py`, `reddit_post_utils.py`, `Environment.py`)
+
+- **What I got wrong in Round 14 (2).** I took "default" to be a button with no style, and sent it as a **block of buttons** (the rows that are centred); with no style that kind of button is **grey**, which is the
+  colourless one you saw. The tint of the flair button is not that: the flair is a **button inside a line of text** (`<tg-button ...>`), and with no style the app draws that one with the light blue tint. Your screenshot and your
+  `<tg-button type="url" ...>` say the same.
+- **What it is now.** When the colour of the post is `default`, the link is **that** kind of button: a button inside a line of text, with the URL, with no style (so the app's own tint, the one of the flair). Its text is still `Reddit Post Link`.
+  It is under the description block, like before.
+- **What did not change.** `primary`, `danger` and `success` are the rows that are centred, with their colours, as they were. `REDDIT_POST_BUTTON_STYLES` is `default|primary|danger|success`: the next one for each post, never the one before.
+- **A difference that you will see.** A button inside a line of text **cannot be centred** (a text block of a rich message has no alignment), so in the posts where the colour is `default` the button is at the left, like the flair, and in the others it is in the middle.
+  If you want the four colours all as buttons inside a line of text (all at the left), or `default` out of the list, say it: it is one line.
+- **Not verified in the apps**: that the tint is the one of the flair in your phone. What I checked is the object that is sent: the same kind as the flair's (a button of the type URL inside a text block, with no `style`).
+
+### 3. The Delete button of /invite and /join is primary (`message_service.py`, `screen_crew_join.py`, `screen_crew_invite.py`)
+
+- The Delete text is `danger` (red) in every language, by `button_style_utils.py`. `get_delete_button`, `get_keyboard` and `full_media_send` take a new `delete_button_style`, and the two screens pass `DELETE_BUTTON_STYLE = ButtonStyle.PRIMARY`
+  (a constant at the top of `screen_crew_join.py`, used by `screen_crew_invite.py` too). Every other Delete button of the bot is red as before; Accept stays green and Reject red.
+- It is in **the request and in the messages that replace it** (accepted, rejected, and the invitation that can no longer be accepted), in English and in Persian (the style does not depend on the language of the text).
+  The messages that are errors for someone else, with no keyboard, are not touched.
+
+### 4. The spoiler gallery is a slideshow by default (`Environment.py`)
+
+- `REDDIT_POST_SPOILER_MEDIA_LAYOUT` is `slideshow` (it was `stacked`): a post that is a spoiler and has more than one media is a slideshow, **with the spoiler on each picture**, as the other posts. `stacked` puts them one under
+  the other, each whole, as it was in Round 14. A spoiler post with one media is what it was.
+- **Not verified**: Round 14 had `stacked` because I do not know that Telegram draws the cover of the spoiler on the pictures inside a slideshow. The spoiler is set on every picture of the slideshow as the Bot API says, but I can't see
+  your app. **If the pictures of a spoiler post show with no cover, put `stacked` back.**
+
+### 5. "GIF" or "Video" when the media is opened: no change (`reddit_post_utils.py`, `reddit_media_utils.py`, `rich.py`, from Round 14)
+
+- **It is possible to know that a post is a GIF, and the bot does it.** Reddit says it in several places (`is_gif` of its video, the `gif` and `mp4` copies that it makes of a picture, a link to `.gif` or `.gifv`) and Round 14 (4) reads all of
+  them; a video that Reddit says has no sound and lasts 30 seconds or less is also taken for a GIF. A media that is a GIF is sent as a **GIF block** (no sound, `autoplay`, `loop`, the file marked as animated, 1280 pixels at most). It is the one that
+  plays by itself in the message, with its mark in the lower corner.
+- **The word at the top of the viewer ("GIF" or "Video") is written by the Telegram app**, from what it knows of the media; the bot has no field for that word. What the bot controls is what the file is: it is marked as animated, with no sound,
+  1280 pixels or less, `video/mp4`, which is, as far as I know, what the apps look at to call a file in a normal message a GIF (I could not check it against their source; it is the assumption of Round 14, 4). My guess is that the viewer of the blocks of a **rich message** calls every video a "Video" (if the GIF of Nico Robin is a normal
+  message, that would be the difference), but **I can't see your app, so it is a guess**, and nothing was changed. If that GIF is also **inside a rich message**, show me how that bot sends it (its code, or the JSON of its message, no token) and I will send ours the same.
+- If a post that is a GIF is sent as a plain video, the log line `Reddit post <link>: reddit says ...; sent as ...` (Round 14, 4) says what Reddit sent for it and what the bot made of it: send me that line.
+
+### 6. The video of YouTube: no change, and it can't be changed in the code (`reddit_media_utils.py`, from Round 14)
+
+- The message of the error chat says what it is: `Sign in to confirm you're not a bot`. **YouTube refuses to give the video to the address where the bot runs** (the address of a server). The code can't go around it: it needs the **cookies of a
+  YouTube account** (`YTDLP_COOKIES_FILE`, or `YTDLP_COOKIES` with the text of the file, Netscape format) or a **proxy** that YouTube lets through (`YTDLP_PROXY`). Round 14 (9) has the details.
+- Use the cookies of an account that you can lose (YouTube can lock an account that a server uses), exported from your own browser into the host's secret, **never into a chat, and not into the code**. I can't try it from here.
+- Until then every post with a YouTube video is sent with its link and one report to the error chat, which is what you see.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/tg_compat/_jobqueue.py` | `MISFIRE_GRACE_SECONDS`, `coalesce`, the report of a skipped job |
+| `src/utils/rich_message_utils.py` | `inline_link_button` (a URL button inside a line of text) |
+| `src/utils/reddit_post_utils.py` | The footer: `default` is the button inside a line of text, the others the centred rows |
+| `src/service/reddit_service.py` | Only the comment at the top (the layout of the spoilers) |
+| `resources/Environment.py` | `REDDIT_POST_SPOILER_MEDIA_LAYOUT` is `slideshow`; the comment of `REDDIT_POST_BUTTON_STYLES` |
+| `src/service/message_service.py` | `delete_button_style` in `get_delete_button`, `get_keyboard`, `full_media_send` |
+| `src/chat/group/screens/screen_crew_join.py`, `screen_crew_invite.py` | The Delete button is primary |
+
+Settings: **changed default** `REDDIT_POST_SPOILER_MEDIA_LAYOUT` `stacked` -> `slideshow`. No new setting, no new package.
+
+### Tested
+
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake. Tests are not in the zip.
+
+- **Every suite of the project, together: 33 suites, 3,805 checks, 0 failed** (30 that run two at a time, and 3 that run one after the other because they depend on time: the job queue and the two loopback tests of the upload).
+  **The 13 suites that touch Telethon itself were also run against Telethon 1.46.0** (the one of the project is 1.45.0): 1,489 checks, 0 failed.
+- **New this round** (`tests/r15`, not in the zip):
+  - `test_r15_jobqueue` (51 checks): the jobs that the bot really has at Sunday 00:00 with a first job that holds the loop for 1.4 seconds, and 15 jobs of 0.15 seconds each (all run, the leaderboard too);
+    an every-minute job that runs once for the times it missed; a job with a grace time of its own; a job that is skipped anyway (more than an hour late) is logged and sent to the error chat with its name, due time, lateness and next time,
+    through the real application; the report can't break the scheduler; the jobs that the queue keeps for the report are not kept for ever.
+  - `test_r15_link_button` (81): the default colour is a small URL button inside a text, with no style, like the flair; the other three are the rows in the centre with their colour; the objects that Telegram gets
+    (checked through Telethon's own serializer); the colours of the posts through the real service, with the next one never the same as the one before.
+  - `test_r15_delete_button` (75): `/invite` and `/join`, in English and Persian, in a group: the request, the Accept and Reject that replace it, and the answer that can't be accepted: the Delete button is primary and Accept (green) and
+    Reject (red) are as before; every other Delete button is still red; `get_delete_button` with and without a style. **16 of its checks fail on the code of zip 33.**
+  - The suites of Rounds 13 and 14 that knew the old footer (the link as a centred row of the default colour) and the old default of the spoilers (one under the other) were rewritten for the new ones, with a variant that sets `stacked`.
+- **Mutation tests**: I changed the code on purpose, one place at a time, in the way that would bring each problem back, and each time a test failed: **the job queue 29 of 29, the button with the link 19 of 19, the Delete button 17 of 17**, and the older lists
+  that go through the same code (spoilers 28, layout of the media 3, pure functions 14, service 25 and 60, media of a post 63, links 23, markdown 39, last lines 35): all caught. Two entries had to change: one of the Delete list was in the code that
+  this round did not touch (dropped), and one of the layout (an empty setting falls back to its default) became the same code when both layouts have the same default, so it was replaced by one that can be caught.
+- **Coverage**: the 58 statements that this round changed or added are all run by the tests (20 suites under the coverage tool).
+- **Crawl of the screens** (191 screens, as a Captain and as an Admiral, zip 33 against this one): **no difference** in any text, button, button colour or error. It shows the same two errors as in every crawl since Round 13 (a loan with no source and a Davy Back Fight with
+  no players, which are data that the crawl made and the bot does not).
+- Lint: pyflakes finds nothing in the 8 files; black (24.4.2, line length 99) leaves 5 of them as they are and wants in the other 3 (`Environment.py`, `message_service.py`, `screen_crew_invite.py`) the same lines as for zip 33, none of them one that this round wrote;
+  compile is fine in Python 3.11, 3.12 and 3.13.
+- Secret scan of the zip (file:line only): **3 lines look like a secret to the scanner and are not**: the example `API_HASH=0123456789abcdef...` and the example address of the database (with `<password>` where the password goes) of the setup steps in these notes, and the address of the public gist of
+  FastTelethon in a comment of `Environment.py`. All three are in zip 33 too; nothing new matched. No password, token or cookie is in the code, the tests or the notes.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram, Reddit or YouTube** (the sandbox has no network to them). So **not verified**: that the leaderboard is sent next Sunday on your host; how the button with the link and
+  its place at the left look in your app; whether Telegram draws the cover of the spoiler on the pictures of a slideshow; the word at the top of the viewer of a GIF (5); YouTube (6).
+- **What held the loop at 00:00 on Sunday** (1): the log does not tell it. The fix does not need to know, but the cause is still there.
+- A job is lost when the bot is **not running** at its time (1, a): not changed.
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order
@@ -4568,6 +4695,9 @@ of how likely they are to matter in practice:
   rich message fails at once and the posts are sent the old way (media with a caption, or text). None of this was sent to the real
   Telegram from here: if the log shows `Telegram did not take the rich message of reddit post ...`, send me that line (the post
   itself is still sent, in a shorter version or the old form).
+- **A scheduled job is only run by the process that is running at its time** (Round 15). The schedule is in memory: if the bot is down
+  at 00:00 on Sunday (a restart, a new deploy) the leaderboard of that week is not sent when it comes back. The grace time of an hour
+  covers a busy event loop, not a bot that is not running. For one start, `SHOULD_RUN_ON_STARTUP_SEND_LEADERBOARD=True` sends it.
 
 None of these affect the core game loop (sending/editing messages and
 keyboards, callback queries, commands, group admin actions, scheduled jobs) -

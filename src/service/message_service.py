@@ -31,6 +31,7 @@ from src.model.Group import Group
 from src.model.GroupChat import GroupChat
 from src.model.GroupChatAutoDelete import GroupChatAutoDelete
 from src.model.User import User
+from src.model.enums.ButtonStyle import ButtonStyle
 from src.model.enums.ContextDataKey import ContextDataKey
 from src.model.enums.MessageSource import MessageSource
 from src.model.enums.ReservedKeyboardKeys import ReservedKeyboardKeys
@@ -127,6 +128,7 @@ async def get_keyboard(
     delete_button_text: str = None,
     user: User = None,
     add_back_button: bool = True,
+    delete_button_style: ButtonStyle = None,
 ) -> InlineKeyboardMarkup | None:
     """
     Get keyboard markup
@@ -146,6 +148,8 @@ async def get_keyboard(
     authorized users list
     :param user: User object
     :param add_back_button: True if the back button should be added to the keyboard if possible
+    :param delete_button_style: Style of the delete button. If not provided, the one the text of
+    the button has by default (danger for Delete and Close, in every language)
     :return: Keyboard markup
     """
     from src.service.user_service import get_effective_tg_user_id
@@ -255,7 +259,9 @@ async def get_keyboard(
             if not len(authorized_users) > 0:
                 raise Exception("No authorized users provided for delete button")
 
-            delete_button = get_delete_button(authorized_users, button_text=delete_button_text)
+            delete_button = get_delete_button(
+                authorized_users, button_text=delete_button_text, style=delete_button_style
+            )
             keyboard_list.append(
                 [
                     build_inline_keyboard_button(delete_button, context)
@@ -616,6 +622,7 @@ async def full_media_send(
     should_log_ignored_exception: bool = False,
     should_auto_delete: bool = True,
     delete_button_text=None,
+    delete_button_style: ButtonStyle = None,
 ) -> Message | bool:
     """
     Send a media
@@ -655,6 +662,8 @@ async def full_media_send(
     :param edit_message_id: Message id to edit
     :param should_auto_delete: True if the message should be auto deleted
     :param delete_button_text: Text to be used for the delete button
+    :param delete_button_style: Style of the delete button. If not provided, the one the text of
+    the button has by default (danger for Delete, in every language)
 
     :return: Message
     """
@@ -735,6 +744,7 @@ async def full_media_send(
         inbound_keyboard=inbound_keyboard,
         only_authorized_users_can_interact=only_authorized_users_can_interact,
         delete_button_text=delete_button_text,
+        delete_button_style=delete_button_style,
     )
 
     is_edit = edit_message_id is not None or edit_only_keyboard or edit_only_caption_and_keyboard
@@ -1068,11 +1078,15 @@ def get_image_preview(image_url: str) -> str:
     return f"[​]({image_url})"
 
 
-def get_delete_button(authorized_users: list[User], button_text: str = None) -> Keyboard:
+def get_delete_button(
+    authorized_users: list[User], button_text: str = None, style: ButtonStyle = None
+) -> Keyboard:
     """
     Create a delete button
     :param authorized_users: List of users ids that can operate the delete button
     :param button_text: Text of the button. If not provided, the default Delete text is used
+    :param style: Style of the button. If not provided, the one the text of the button has by
+    default (danger for Delete and Close, in every language)
     """
 
     if button_text is None:
@@ -1082,6 +1096,7 @@ def get_delete_button(authorized_users: list[User], button_text: str = None) -> 
         button_text,
         info={ReservedKeyboardKeys.DELETE: True},
         authorized_users=authorized_users,
+        style=style,
     )
 
 

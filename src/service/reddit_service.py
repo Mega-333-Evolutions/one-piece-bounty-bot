@@ -10,12 +10,14 @@ order, REDDIT_FALLBACK_SUBREDDITS), so that there is a post at the time of the t
 
 A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the flair
 of the post as a small button (REDDIT_POST_FLAIR_STYLES), the media (a slideshow when there is more
-than one, with each picture whole inside it: REDDIT_POST_MEDIA_LAYOUT; one under the other for the
-posts that are a spoiler, REDDIT_POST_SPOILER_MEDIA_LAYOUT), the description in a block
+than one, with each picture whole inside it: REDDIT_POST_MEDIA_LAYOUT, and
+REDDIT_POST_SPOILER_MEDIA_LAYOUT for the posts that are a spoiler, which is a slideshow too by default,
+with the spoiler of Telegram on each picture), the description in a block
 that opens with "Show Description" (as long as the message can have it: 32,768 characters) and a
 button with the link of the post, whose colour is not the same in every post
 (REDDIT_POST_BUTTON_STYLES: default, primary, danger and success; the flair button has one of the
-same at random). The post of a timer is read again from its own page before it is sent, because
+same at random; the default one is a small button inside a text like the flair, the others a button
+of a row, in the center). The post of a timer is read again from its own page before it is sent, because
 the list of hot posts has not always all that a post has (its pictures, its spoiler flag). It goes through
 Telethon (MTProto) like every other message of the bot, with context.bot.send_rich_message, and
 with all of its media uploaded from files: the pictures and the GIFs are downloaded here (always the

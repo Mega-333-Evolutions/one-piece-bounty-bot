@@ -89,6 +89,24 @@ def inline_button(text: str, callback_data: str, style: str | None = None) -> di
     return {"type": "button", "button": button}
 
 
+def inline_link_button(text: str, url: str, style: str | None = None) -> dict:
+    """
+    A small button inside a text that opens a link (<tg-button type="url" url="...">): as tall as the
+    line, with the colour that it is given, and no more than that is needed to send it. With no colour
+    it has the one that Telegram gives a button of this kind (the light blue of the flair), which is
+    not the one that it gives a button of a row of buttons (buttons_block): that one is grey
+    :param text: What the button says (plain text, Telegram takes no formatting in it)
+    :param url: The link that it opens
+    :param style: The colour (one of BUTTON_STYLES), None for the one that Telegram gives a button
+    :return: The text
+    """
+
+    button = {"text": text, "url": url}
+    if style:
+        button["style"] = style
+    return {"type": "button", "button": button}
+
+
 # -------------------------------------------------------------------------------------------------
 # Blocks
 # -------------------------------------------------------------------------------------------------

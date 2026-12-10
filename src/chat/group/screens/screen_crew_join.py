@@ -8,6 +8,7 @@ from src.chat.common.screens.screen_crew_join import validate
 from src.model.Crew import Crew
 from src.model.User import User
 from src.model.error.CustomException import CrewValidationException
+from src.model.enums.ButtonStyle import ButtonStyle
 from src.model.enums.ReservedKeyboardKeys import ReservedKeyboardKeys
 from src.model.enums.SavedMediaName import SavedMediaName
 from src.model.enums.Screen import Screen
@@ -19,6 +20,11 @@ from src.service.message_service import (
     full_media_send,
     full_message_send,
 )
+
+
+# The Delete button of the request message and of the answers that replace it: primary (blue)
+# instead of the red the Delete text has by default, in every language
+DELETE_BUTTON_STYLE = ButtonStyle.PRIMARY
 
 
 class CrewReservedKeys(StrEnum):
@@ -119,6 +125,7 @@ async def send_request(
         caption=caption,
         keyboard=inline_keyboard,
         add_delete_button=True,
+        delete_button_style=DELETE_BUTTON_STYLE,
     )
 
 
@@ -151,6 +158,7 @@ async def keyboard_interaction(
             add_delete_button=True,
             authorized_users=[requesting_user],
             edit_only_caption_and_keyboard=True,
+            delete_button_style=DELETE_BUTTON_STYLE,
         )
         return
 
@@ -170,4 +178,5 @@ async def keyboard_interaction(
         add_delete_button=True,
         authorized_users=[requesting_user],
         edit_only_caption_and_keyboard=True,
+        delete_button_style=DELETE_BUTTON_STYLE,
     )

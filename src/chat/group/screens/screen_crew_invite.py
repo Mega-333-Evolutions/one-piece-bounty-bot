@@ -3,7 +3,7 @@ from src.tg_compat.ext import ContextTypes
 
 import resources.phrases as phrases
 from src.chat.common.screens.screen_crew_join import validate
-from src.chat.group.screens.screen_crew_join import CrewReservedKeys
+from src.chat.group.screens.screen_crew_join import CrewReservedKeys, DELETE_BUTTON_STYLE
 from src.model.Crew import Crew
 from src.model.User import User
 from src.model.enums.ReservedKeyboardKeys import ReservedKeyboardKeys
@@ -101,6 +101,7 @@ async def send_request(
         caption=caption,
         keyboard=inline_keyboard,
         add_delete_button=True,
+        delete_button_style=DELETE_BUTTON_STYLE,
     )
 
 
@@ -135,6 +136,7 @@ async def keyboard_interaction(
             add_delete_button=True,
             authorized_users=[captain],
             edit_only_caption_and_keyboard=True,
+            delete_button_style=DELETE_BUTTON_STYLE,
         )
         return
 
@@ -148,6 +150,7 @@ async def keyboard_interaction(
             add_delete_button=True,
             authorized_users=[captain, invited_user],
             edit_only_caption_and_keyboard=True,
+            delete_button_style=DELETE_BUTTON_STYLE,
         )
         return
 
@@ -165,4 +168,5 @@ async def keyboard_interaction(
         add_delete_button=True,
         authorized_users=[captain],
         edit_only_caption_and_keyboard=True,
+        delete_button_style=DELETE_BUTTON_STYLE,
     )

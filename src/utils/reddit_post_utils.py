@@ -40,6 +40,7 @@ from src.utils.rich_message_utils import (
     get_blocks_length,
     heading_block,
     inline_button,
+    inline_link_button,
     limit_blocks,
     link,
     paragraph_block,
@@ -1374,6 +1375,24 @@ def _get_flair_block(flair: str, style: str | None) -> dict:
     )
 
 
+def _get_link_block(url: str, style: str | None) -> dict:
+    """
+    Get the block with the button that opens the post in reddit. Telegram does not draw a button that
+    is not told a colour the same way in every kind of button: one of a row of buttons is grey, and
+    one inside a text (the one of the flair) has the light blue tint that the setting calls default.
+    So with the default colour it is a small button inside a text, on the left (a paragraph can't
+    be centred); with any other colour it is the button of a row of buttons, in the center
+    :param url: The link of the post
+    :param style: The colour of the button (one of BUTTON_STYLES), None for the default one
+    :return: The block
+    """
+
+    if style is None:
+        return paragraph_block(inline_link_button(BUTTON_TEXT, url))
+
+    return buttons_block([(BUTTON_TEXT, url)], "center", style)
+
+
 def build_rich_blocks(
     post: RedditPost,
     media: list[RichMedia],
@@ -1390,7 +1409,8 @@ def build_rich_blocks(
     :param max_description_length: The most characters of the description that are sent. The
     description is let to have what the rest of the message leaves of its 32,768 characters,
     whatever this says
-    :param button_style: The colour of the button (one of BUTTON_STYLES), None for Telegram's own
+    :param button_style: The colour of the button (one of BUTTON_STYLES), None for the default one,
+    which is a small button inside a text like the one of the flair (see _get_link_block)
     :param flair_style: The colour of the button of the flair (one of BUTTON_STYLES), None for
     Telegram's own
     :param stack_media: False (the default) to put the media in a slideshow, where they are swiped.
@@ -1418,7 +1438,7 @@ def build_rich_blocks(
         page = link(get_link_text(post.external_url), post.external_url)
         blocks.append(paragraph_block(spoiler(page) if post.is_spoiler else page))
 
-    footer = [buttons_block([(BUTTON_TEXT, post.url)], "center", button_style)]
+    footer = [_get_link_block(post.url, button_style)]
 
     room = (
         MESSAGE_CHARACTER_LIMIT
