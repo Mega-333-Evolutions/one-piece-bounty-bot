@@ -120,6 +120,24 @@ API_HASH = Environment("API_HASH")
 TZ = Environment("TZ", default_value="Asia/Kolkata")
 # Log level
 LOG_LEVEL = Environment("LOG_LEVEL", default_value="INFO")
+# FastTelethon (https://gist.github.com/painor/7e74de80ae0c819d3e9abcf9989a8dd6): upload the files
+# that the bot sends (bounty posters, the videos and pictures of the reddit posts...) in the
+# biggest parts that Telegram takes, and send the parts of a big file (more than 5 MiB) through
+# several connections to Telegram at the same time instead of one after the other (the way Telethon
+# does it). If the new connections ever fail, the bot's own connection sends the file; turn this
+# off to always upload the way Telethon does
+ENABLE_FAST_UPLOAD = Environment("ENABLE_FAST_UPLOAD", default_value="True")
+# The most new connections to Telegram that FastTelethon has open at the same time, for all the
+# uploads together: one for every 5 MiB of a file, up to this (the gist's 20 for 100 MiB). Telegram
+# answers with flood waits if there are too many. 1 sends every file through the bot's own
+# connection
+FAST_UPLOAD_MAX_CONNECTIONS = Environment("FAST_UPLOAD_MAX_CONNECTIONS", default_value="20")
+# Run the bot on uvloop, a faster event loop than the one of Python (not for Windows, which doesn't
+# have it), when it is installed
+ENABLE_UVLOOP = Environment("ENABLE_UVLOOP", default_value="True")
+# How many profile photos the bot keeps on disk, so that the next bounty poster (/status) of a user
+# doesn't download the photo from Telegram again. 0 to keep none
+PROFILE_PHOTO_CACHE_SIZE = Environment("PROFILE_PHOTO_CACHE_SIZE", default_value="200")
 
 # DATABASE
 # Database name
@@ -199,6 +217,59 @@ REDDIT_USER_AGENT = Environment("REDDIT_USER_AGENT", can_be_empty=True)
 REDDIT_ONE_PIECE_SUBREDDIT = Environment("REDDIT_ONE_PIECE_SUBREDDIT", default_value="onepiece")
 # Reddit Meme Piece Subreddit
 REDDIT_MEME_PIECE_SUBREDDIT = Environment("REDDIT_MEME_PIECE_SUBREDDIT", default_value="memepiece")
+# Subreddits a reddit post is taken from when r/onepiece and r/memepiece have no new post at the
+# time of a reddit post, separated by |. Their order is chosen at random every time
+REDDIT_FALLBACK_SUBREDDITS = Environment(
+    "REDDIT_FALLBACK_SUBREDDITS", default_value="OnePiecePowerScaling|onepiecetheories"
+)
+# The most characters of the description of a reddit post that are sent (the rest is cut, with the
+# button of the post to read it all). A rich message can have 32,768 characters, which is what the
+# description is let to have by default (the title and the rest of the message take some of them).
+# A smaller number cuts the descriptions shorter
+REDDIT_POST_MAX_DESCRIPTION_LENGTH = Environment(
+    "REDDIT_POST_MAX_DESCRIPTION_LENGTH", default_value="32768"
+)
+# The colours of the button with the link of a reddit post (default, primary, danger, success),
+# separated by |. "default" is the colour that Telegram gives a button when it is not told one. Every
+# post has the next one of them, so that the colour changes with each post. Only one makes them all
+# the same
+REDDIT_POST_BUTTON_STYLES = Environment(
+    "REDDIT_POST_BUTTON_STYLES", default_value="default|primary|danger|success"
+)
+# The colours that the button of the flair of a reddit post (the "Discussion" under the title, which is
+# tapped to see what kind of post it is) can have (default, primary, danger, success), separated by |.
+# "default" is the colour that Telegram gives a button when it is not told one. Every post has one of
+# them at random
+REDDIT_POST_FLAIR_STYLES = Environment(
+    "REDDIT_POST_FLAIR_STYLES", default_value="default|primary|danger|success"
+)
+# How the pictures and the videos of a reddit post with more than one are shown: "slideshow" (one
+# that is swiped sideways, which is what it is by default; Telegram shows every picture of it in a
+# frame of a fixed height, so each picture is put whole inside a frame of that shape) or "stacked"
+# (one under the other, each of them whole)
+REDDIT_POST_MEDIA_LAYOUT = Environment("REDDIT_POST_MEDIA_LAYOUT", default_value="slideshow")
+# The same, for the posts that are a spoiler (their pictures are covered by Telegram's spoiler, each
+# of them by its own): "stacked" by default, because it is not known that Telegram shows the cover of a
+# spoiler on the pictures of a slideshow. "slideshow" to put them in one that is swiped, which is what
+# REDDIT_POST_MEDIA_LAYOUT says for the other posts
+REDDIT_POST_SPOILER_MEDIA_LAYOUT = Environment(
+    "REDDIT_POST_SPOILER_MEDIA_LAYOUT", default_value="slideshow"
+)
+# Write the subtitles of the videos of the reddit posts on their picture (hard subtitles: they are in
+# every player, and can't be turned off). It makes the bot encode the picture of a video that has
+# subtitles, which a small host does at a few times the speed of the video: turn it off to send the
+# videos with no subtitles instead
+REDDIT_VIDEO_HARD_SUBTITLES = Environment("REDDIT_VIDEO_HARD_SUBTITLES", default_value="True")
+# The videos that a reddit post shares from YouTube and other sites are downloaded with yt-dlp, to be
+# sent instead of the link. YouTube may not let a server of a hosting company download its videos
+# ("Sign in to confirm you're not a bot"): the path of a file with the cookies of an account (the
+# Netscape format that yt-dlp reads), the text of that file itself (for a host where a file can't be
+# put: paste it as the value, it is used when there is no file) or the address of a proxy that
+# YouTube doesn't block lets it. When the connection to the site is cut (a host whose network blocks
+# YouTube), only a proxy can help. The link is sent when the video can't be downloaded
+YTDLP_COOKIES_FILE = Environment("YTDLP_COOKIES_FILE", can_be_empty=True)
+YTDLP_COOKIES = Environment("YTDLP_COOKIES", can_be_empty=True)
+YTDLP_PROXY = Environment("YTDLP_PROXY", can_be_empty=True)
 
 # SUPABASE
 # Supabase rest url

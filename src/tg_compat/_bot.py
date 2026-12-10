@@ -36,6 +36,7 @@ from ._types import (
     ensure_resolvable_peer,
 )
 from ._message import Message, answer_callback_query as _answer_callback_query
+from .rich import send_rich_message
 
 import resources.Environment as Env
 
@@ -207,6 +208,39 @@ class Bot:
             )
         )
         return await Message.from_telethon(tl_message, self._client, self, fetch_reply=False)
+
+    async def send_rich_message(
+        self,
+        chat_id,
+        blocks,
+        files=None,
+        disable_notification=None,
+        reply_to_message_id=None,
+        message_thread_id=None,
+        retry_blocks=None,
+        **_ignored,
+    ):
+        """
+        Send a rich message (headings, slideshows, blocks that open and close, lists, buttons
+        between the paragraphs...) over MTProto, like every other message. PTB has no method for
+        it, so this one has no original to mirror: it takes the blocks as rich_message_utils.py
+        makes them (see rich.py for how they are sent). retry_blocks are shorter versions of the
+        same message, sent if Telegram does not take the first one. Returns the id of the message,
+        which is None if Telegram doesn't say which it is (the message was sent all the same)
+        """
+        chat_id = coerce_peer(chat_id)
+        await self._warm_user_peer(chat_id)
+        return await translate_errors(
+            send_rich_message(
+                self._client,
+                chat_id,
+                blocks,
+                files,
+                silent=bool(disable_notification),
+                reply_to=self._reply_target(reply_to_message_id, message_thread_id),
+                retry_blocks=retry_blocks,
+            )
+        )
 
     async def edit_message_text(
         self,

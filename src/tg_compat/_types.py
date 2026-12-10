@@ -15,6 +15,7 @@ import json
 import base64
 import logging
 
+from telethon import errors as tl_errors, utils as tl_utils
 from telethon.tl.types import (
     Channel,
     Chat as TLChat,
@@ -22,6 +23,8 @@ from telethon.tl.types import (
     ChatParticipantCreator,
     ChatParticipantAdmin,
     ChannelParticipantsAdmins,
+    InputPeerPhotoFileLocation,
+    UserProfilePhoto,
 )
 from telethon.tl.functions.messages import GetFullChatRequest
 
@@ -29,6 +32,12 @@ from .error import BadRequest
 from .constants import ChatMemberStatus
 
 logger = logging.getLogger(__name__)
+
+# The size of the pieces that a profile photo is downloaded in, in KB. A photo is 100-200 KB, so
+# with the largest size that Telegram takes (512 KB) it comes in the one request, and not in the
+# three or four that the 64 KB of Telethon's own default make, which go one after the other, each
+# one a round trip to the data center that has the photo
+PROFILE_PHOTO_PART_SIZE_KB = 512
 
 
 # --------------------------------------------------------------------------
@@ -53,6 +62,14 @@ def remember_access_hash(entity) -> None:
     encounter durable across the whole bot rather than scoped to wherever it
     happened to occur.
     """
+    # A "min" user (Telegram sends the users of many group updates that way) comes with an access
+    # hash that is only valid inside the message it was seen in. Telethon does not keep it for that
+    # reason (utils.get_input_peer refuses min users) and can not build a mention or a message from
+    # it, so it must not count as a hash this bot knows: it made resolve_mentions() let the mention
+    # through, and Telethon then silently dropped it, leaving the name as plain text (the "Most
+    # fought user" of the Fight statistics)
+    if getattr(entity, "min", False):
+        return
     user_id = getattr(entity, "id", None)
     access_hash = getattr(entity, "access_hash", None)
     if user_id is not None and access_hash is not None:
@@ -211,6 +228,60 @@ class TelegramUser:
         groups = [[PhotoSize(p, self._client, owner_entity=owner)] for p in photos]
         return UserProfilePhotos(total_count=len(photos), photos=groups)
 
+    @property
+    def profile_photo_id(self) -> int | None:
+        """
+        The id of the profile photo that the user has now, as the entity of the user says it (the
+        entity of a user that the bot has just been sent by Telegram). None when it doesn't say it:
+        the user has no photo, or the entity this was made of doesn't have the field
+        """
+        photo = getattr(self._entity, "photo", None)
+        if isinstance(photo, UserProfilePhoto):
+            return photo.photo_id
+
+        return None
+
+    async def download_profile_photo(self, path: str) -> str | None:
+        """
+        Downloads the profile photo (the big one) that the entity of the user says the user has, to
+        a path. It is the download that File.download_to_drive does for a photo of
+        get_profile_photos, in less requests: the one of the photo (see
+        PROFILE_PHOTO_PART_SIZE_KB), and not the one that asks Telegram for the list of the photos
+        of the user first, which the entity makes unnecessary, as it has the id of the photo and of
+        the data center it is in
+        :param path: The path of the file to save the photo to
+        :return: The path, or None if the entity doesn't have a photo to download, or Telegram says
+        the photo can't be downloaded (as Telethon's download_profile_photo does)
+        :raises telegram.error.TelegramError: If the download fails, RetryAfter included
+        """
+        from ._errors import translate_errors
+
+        photo = getattr(self._entity, "photo", None)
+        if not isinstance(photo, UserProfilePhoto) or self._client is None:
+            return None
+
+        location = InputPeerPhotoFileLocation(
+            # min users can be used to download profile photos
+            peer=tl_utils.get_input_peer(self._entity, check_hash=False),
+            photo_id=photo.photo_id,
+            big=True,
+        )
+
+        async def download() -> bool:
+            try:
+                await self._client.download_file(
+                    location, path, part_size_kb=PROFILE_PHOTO_PART_SIZE_KB, dc_id=photo.dc_id
+                )
+            except tl_errors.LocationInvalidError:
+                return False
+
+            return True
+
+        if not await translate_errors(download()):
+            return None
+
+        return path
+
     def __repr__(self):
         return f"TelegramUser(id={self.id}, username={self.username!r})"
 
@@ -365,6 +436,10 @@ class ChatMember:
         self.user = user
         self.status = status
         self.custom_title = custom_title
+        # The rights of an administrator (of the owner, all of them) that the bot checks for
+        # itself. None when not known, False for a member, who has no admin rights at all
+        self.can_pin_messages: bool | None = None
+        self.can_delete_messages: bool | None = None
 
 
 class ChatMemberAdministrator(ChatMember):
@@ -397,7 +472,13 @@ async def _get_chat_member(client, chat_entity, user_id) -> ChatMember:
         status = ChatMemberStatus.ADMINISTRATOR
     else:
         status = ChatMemberStatus.MEMBER
-    return ChatMember(user=user, status=status)
+
+    member = ChatMember(user=user, status=status)
+    # What an administrator can do (Telethon: the rights of the admin in a supergroup, always True
+    # in a basic group, and for the owner), False for anybody else
+    member.can_pin_messages = bool(getattr(perms, "pin_messages", False))
+    member.can_delete_messages = bool(getattr(perms, "delete_messages", False))
+    return member
 
 
 async def _get_chat_administrators(client, chat_entity):

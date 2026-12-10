@@ -1,11 +1,13 @@
+import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Sequence, Optional
 
 from src.tg_compat import Update, PhotoSize, UserProfilePhotos, File, ChatMember, Message
 from src.tg_compat import User as TelegramUser, ChatMemberAdministrator
 from src.tg_compat.constants import ChatMemberStatus
-from src.tg_compat.error import BadRequest, ChatMigrated, TimedOut
+from src.tg_compat.error import BadRequest, ChatMigrated, RetryAfter, TelegramError, TimedOut
 from src.tg_compat.ext import ContextTypes
 
 import constants as c
@@ -19,17 +21,40 @@ from src.model.enums.LeaderboardRank import PIRATE_KING
 from src.model.error.CustomException import AnonymousAdminException
 from src.service.leaderboard_service import get_current_leaderboard_rank
 from src.utils.download_utils import generate_temp_file_path
+from src.utils.profile_photo_cache import get_profile_photo_cache
+
+
+# Telegram limits how many profile photo lookups a bot may make in a short time, and answers the
+# ones over the limit with a "flood wait": a few seconds during which every lookup is refused.
+# The wait is for the whole bot, not for one user, so a burst of /status commands (each one looks
+# up a photo for its poster) from different players is enough to trigger it. A wait of up to this
+# many seconds is waited out - once - before the lookup is tried again; a longer one is not worth
+# keeping the command waiting for, so the photo is skipped instead
+PROFILE_PHOTO_MAX_FLOOD_WAIT_SECONDS = 5
+# Added to every flood wait that is waited out, as Telegram counts it on its own clock
+PROFILE_PHOTO_FLOOD_WAIT_MARGIN_SECONDS = 0.5
+
+# time.monotonic() value until which every profile photo lookup is on hold because of a flood
+# wait (0 when none is). Shared by the lookups running at the same time, so that the ones starting
+# during a flood wait do not hit Telegram again (and get refused again) before it is over
+_profile_photo_hold_until: float = 0.0
 
 
 async def get_user_profile_photo(
     update: Update, telegram_user: TelegramUser = None
 ) -> str | None:
     """
-    Gets the user's profile photo
+    Gets the user's profile photo.
+    The photo is only a decoration (of the bounty poster), so this never fails because Telegram
+    refuses to hand it over: on a flood wait it waits once (if the wait is short) and tries
+    again, and if the photo still can't be fetched the result is None, exactly as for a user
+    who has no photo, and the poster is made with the default portrait
     :param update: Telegram update
     :param telegram_user: Optional Telegram user to fetch the photo for
-    :return: The path of the user's profile photo
+    :return: The path of the user's profile photo, None if there is none or it can't be fetched
     """
+
+    global _profile_photo_hold_until
 
     if telegram_user is None:
         # Anonymous admin, no photo available
@@ -39,6 +64,144 @@ async def get_user_profile_photo(
 
     if telegram_user is None:
         return None
+
+    telegram_user_id = getattr(telegram_user, "id", None)
+
+    # A photo that the bot has already is given at once, whatever Telegram is doing: it needs no
+    # request, so a flood wait doesn't concern it
+    cached_photo_path = _get_cached_profile_photo(telegram_user)
+    if cached_photo_path is not None:
+        return cached_photo_path
+
+    for attempt in range(2):
+        # A flood wait is on, started by the previous attempt or by another lookup running at the
+        # same time: wait it out if it is short, otherwise do without the photo
+        wait_seconds = _profile_photo_hold_until - time.monotonic()
+        if wait_seconds > PROFILE_PHOTO_MAX_FLOOD_WAIT_SECONDS:
+            logging.warning(
+                f"Skipping the profile photo of user {telegram_user_id}: Telegram asked to wait"
+                f" {wait_seconds:.0f} more seconds before the next lookup"
+            )
+            return None
+        if wait_seconds > 0:
+            await asyncio.sleep(wait_seconds)
+
+        try:
+            return await _download_user_profile_photo(telegram_user)
+        except RetryAfter as ra:
+            _profile_photo_hold_until = max(
+                _profile_photo_hold_until,
+                time.monotonic() + float(ra.retry_after) + PROFILE_PHOTO_FLOOD_WAIT_MARGIN_SECONDS,
+            )
+            logging.warning(
+                f"Flood wait of {ra.retry_after} seconds getting the profile photo of user"
+                f" {telegram_user_id} (attempt {attempt + 1} of 2)"
+            )
+        except TelegramError as te:
+            # Any other refusal or network failure: the photo is not worth failing the command for
+            logging.warning(f"Failed to get the profile photo of user {telegram_user_id}: {te}")
+            return None
+
+    # Refused again after waiting once
+    return None
+
+
+def _get_cached_profile_photo(telegram_user: TelegramUser) -> str | None:
+    """
+    Gets the profile photo of a user from the cache of the bot, if it is there: the photo that the
+    user that Telegram sent says the user has, only when this was downloaded before
+    :param telegram_user: The Telegram user to get the photo of
+    :return: The path of a copy of the photo for the caller to use, None if it is not in the cache
+    """
+
+    photo_id = getattr(telegram_user, "profile_photo_id", None)
+    if not isinstance(photo_id, int) or isinstance(photo_id, bool):
+        return None
+
+    destination = generate_temp_file_path(c.TG_PROFILE_PHOTO_EXTENSION)
+    if not get_profile_photo_cache().copy_cached(telegram_user.id, photo_id, destination):
+        return None
+
+    logging.debug(f"Profile photo {photo_id} of user {telegram_user.id}: from the cache")
+    return destination
+
+
+async def _download_user_profile_photo(telegram_user: TelegramUser) -> str | None:
+    """
+    Gets the last profile photo that the user has set. When the user that Telegram has sent
+    says which photo that is (the id of the photo is in it), the photo comes from the cache of the
+    bot if it was downloaded before (the poster of a player is asked for again and again), and
+    otherwise it's downloaded in the one request that its size takes, without asking Telegram for
+    the list of the photos of the user first. If that fails, or the user doesn't say it, it is the
+    way that it was always done (_download_listed_profile_photo)
+    :param telegram_user: The Telegram user to get the photo of
+    :return: The path of the photo (a file that is for the caller to use: it is a copy of the one
+    of the cache), None if the user has none
+    :raises TelegramError: If Telegram refuses the lookup or the download, RetryAfter included
+    """
+
+    photo_id = getattr(telegram_user, "profile_photo_id", None)
+    if isinstance(photo_id, int) and not isinstance(photo_id, bool):
+        try:
+            return await _download_known_profile_photo(telegram_user, photo_id)
+        except RetryAfter:
+            raise
+        except TelegramError as e:
+            logging.warning(
+                f"Could not download the profile photo {photo_id} of user {telegram_user.id}"
+                f" directly ({e}): asking Telegram for the list of the photos of the user"
+            )
+
+    return await _download_listed_profile_photo(telegram_user)
+
+
+async def _download_known_profile_photo(telegram_user: TelegramUser, photo_id: int) -> str | None:
+    """
+    Gets a profile photo of which the id is known: from the cache of the profile photos if it is
+    there, otherwise downloaded (and kept for the next poster)
+    :param telegram_user: The Telegram user to get the photo of
+    :param photo_id: The id of the photo, as the user that Telegram sent says it
+    :return: The path of the photo, None if there is none to download
+    :raises TelegramError: If Telegram refuses the download, RetryAfter included
+    """
+
+    async def download(path: str) -> str | None:
+        try:
+            return await telegram_user.download_profile_photo(path)
+        except TimedOut:
+            # One retry for a transient network hiccup - if it still fails, proceed without a
+            # photo rather than letting the whole command (e.g. the bounty poster) fail silently
+            try:
+                return await telegram_user.download_profile_photo(path)
+            except TimedOut as te:
+                logging.warning(f"Failed to download profile photo after retrying: {te}")
+                return None
+
+    started_at = time.perf_counter()
+    photo_path, from_cache = await get_profile_photo_cache().fetch_copy(
+        telegram_user.id,
+        photo_id,
+        generate_temp_file_path(c.TG_PROFILE_PHOTO_EXTENSION),
+        download,
+    )
+    logging.debug(
+        f"Profile photo {photo_id} of user {telegram_user.id}:"
+        f" {'from the cache' if from_cache else 'downloaded'} in"
+        f" {time.perf_counter() - started_at:.2f}s{'' if photo_path else ' (no photo)'}"
+    )
+
+    return photo_path
+
+
+async def _download_listed_profile_photo(telegram_user: TelegramUser) -> str | None:
+    """
+    Downloads the last profile photo that the user has set, after asking Telegram for the list of
+    the photos of the user. The way it was done before the id of the photo was used (see
+    _download_user_profile_photo), still the way for the users that don't have it
+    :param telegram_user: The Telegram user to download the photo of
+    :return: The path of the downloaded photo, None if the user has none
+    :raises TelegramError: If Telegram refuses the lookup or the download, RetryAfter included
+    """
 
     # Get user's last photo
     photo_path: Optional[Path] = None
@@ -83,11 +246,14 @@ def get_boss_type(user: User, group_chat: GroupChat = None) -> BossType | None:
     if user.is_legendary_pirate():
         return BossType.LEGENDARY_PIRATE
 
-    if get_current_leaderboard_rank(user, group_chat) == PIRATE_KING:
-        return BossType.PIRATE_KING
-
+    # An appointed Warlord is one from the moment of the appointment, also if they are the Pirate
+    # King of a leaderboard (the global one that was created before it, or the local one of the
+    # group)
     if user.is_warlord():
         return BossType.WARLORD
+
+    if get_current_leaderboard_rank(user, group_chat) == PIRATE_KING:
+        return BossType.PIRATE_KING
 
     if group_chat is not None:
         # Check for Pirate King in global leaderboard
@@ -99,12 +265,13 @@ def get_boss_type(user: User, group_chat: GroupChat = None) -> BossType | None:
 
 def user_has_combat_loss_immunity(user: User) -> bool:
     """
-    Returns True if the user is immune from combat-related losses
+    Returns True if the user is immune from combat-related losses (fights and plunders).
+    Only Admirals (the Admin rank) are. Legendary Pirates used to be and no longer are
     :param user: The user
     :return: True if the user is immune from combat-related losses
     """
 
-    return user.is_legendary_pirate()
+    return bool(user.is_admin)
 
 
 def user_is_boss(user: User, group_chat: GroupChat = None) -> bool:

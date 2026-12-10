@@ -80,6 +80,14 @@ COMMAND_FEATURE_DISABLED_ERROR = (
 COMMAND_NOT_ALLOWED_FROM_DEEPLINK_ERROR = "This command is not allowed from a deeplink"
 COMMAND_START_IN_GROUP_ERROR = "You can't use this command here.\n\nClick the button below 👇 to start the bot in DM."
 COMMAND_START_IN_GROUP_BUTTON = "Start"
+ANONYMOUS_ADMIN_COMMAND_ERROR = (
+    f"{Emoji.WARNING} *Anonymous admins can't use this bot*\n\n"
+    "Messages sent as an anonymous admin come from the group itself, so I can't tell who is"
+    " behind them.\n\n"
+    "To use commands, turn off *Remain Anonymous* in your admin permissions, then send the"
+    " command again.\n"
+    "_Group info → Administrators → your name_"
+)
 
 SHOW_USER_STATUS = "User: {}\nBounty: ฿*{}*{}\nRank: {}{}{}"
 SHOW_USER_STATUS_LOCATION = "\nLocation: {}"
@@ -230,6 +238,10 @@ EXCEPTION_NO_EDIT_MESSAGE = "new_message is False but update.callback_query is N
 
 KEYBOARD_NOT_FOUND = "Keyboard not found"
 KEYBOARD_USE_UNAUTHORIZED = "You are not authorized to use this keyboard"
+KEYBOARD_DELETE_ONLY_BY_ADMINS = "Only an admin of this group can delete this message"
+CALLBACK_MESSAGE_NOT_AVAILABLE = (
+    "This message is no longer available. Please send the command again"
+)
 
 SWAP_SUCCESSFUL = "Swap successful"
 RESET_SUCCESSFUL = "Reset successful"
@@ -434,6 +446,19 @@ GRP_TXT_SETTINGS_LANGUAGE = (
     "\n\nCurrent language: *{}*"
 )
 GRP_TXT_FEATURES = "{}Which Bounty System features would you like to enable in this {}?"
+# Popups (a popup is limited to 200 characters)
+GRP_FEATURES_PIN_NOT_ADMIN = (
+    f"{Emoji.PIN} The pin stays off: I'm not an admin in this chat, so I can't pin messages."
+    '\n\nMake me an admin with the "Pin messages" permission, then enable the pin again.'
+)
+GRP_FEATURES_PIN_NOT_GRANTED = (
+    f"{Emoji.PIN} The pin stays off: I'm an admin here, but I don't have the"
+    ' "Pin messages" permission.\n\nTurn it on in my admin rights, then enable the pin again.'
+)
+GRP_FEATURES_PIN_CHECK_FAILED = (
+    f"{Emoji.WARNING} I couldn't check my permissions right now, so the pin was not changed."
+    " Please try again in a moment."
+)
 GRP_KEY_PREDICTION_BET_IN_PRIVATE_CHAT = "Bet in private chat"
 GRP_KEY_PREDICTION_VIEW_IN_PRIVATE_CHAT = "View in private chat"
 GRP_KEY_GAME_PLAY = "Play"
@@ -1445,6 +1470,11 @@ BOUNTY_LOAN_STATUS_ACTIVE = "Active"
 BOUNTY_LOAN_STATUS_REPAID = "Re-paid"
 BOUNTY_LOAN_STATUS_EXPIRED = "Expired"
 BOUNTY_LOAN_STATUS_FORGIVEN = "Forgiven"
+# Loans list - legends (and filters) that tell if the user gave or got the loan
+BOUNTY_LOAN_LEGEND_REPAID_BY_YOU = "Re-paid by you"
+BOUNTY_LOAN_LEGEND_REPAID_TO_YOU = "Re-paid to you"
+BOUNTY_LOAN_LEGEND_FORGIVEN_BY_YOU = "Forgiven by you"
+BOUNTY_LOAN_LEGEND_FORGIVEN_BY_OTHERS = "Forgiven by others"
 BOUNTY_LOAN_EXPIRED_ACTION_WARNING_PREFIX = "\n\n_In case the loan is not repaid in time, "
 BOUNTY_LOAN_EXPIRED_ACTION_SUFFIX = (
     "\nThe loan will be automatically forgiven if"
@@ -1885,9 +1915,8 @@ WARLORD_REVOCATION_NOTIFICATION_KEY = "Warlord revocation"
 # Notification - Legendary Pirate appointment
 LEGENDARY_PIRATE_APPOINTMENT_NOTIFICATION = (
     "Congratulations, you have been appointed as a Legendary Pirate!\n\n*Epithet*: {}\n\n"
-    "*Duration*: {}\n\n*Reason*: {}\n\n*Privileges*\n• Complete immunity from all combat-related"
-    " losses\n• Exemption from bounty taxes and income tax\n• Permanent boss status\n•"
-    " Immunity from Devil Fruit revocation"
+    "*Duration*: {}\n\n*Reason*: {}\n\n*Privileges*\n• No tax on gifts and loans, whether you"
+    " send or receive them\n• Permanent boss status\n• Immunity from Devil Fruit revocation"
 )
 LEGENDARY_PIRATE_APPOINTMENT_NOTIFICATION_PERMANENT_FOOTER = (
     "\n\n_You are now a permanent Legendary Pirate and will always appear on all global"
@@ -1983,6 +2012,17 @@ LOG_ITEM_DETAIL_GO_TO_MESSAGE = (
 LOG_ITEM_DETAIL_NO_PERMISSION = "You are not authorized to view this item"
 LOG_STATS_TEXT = "*{} Statistics*\n\n{}"
 LOG_STATS_NOT_ENOUGH_DATA = "Not enough data to generate statistics for this log"
+# Parts of a statistics line. A line the user has nothing for yet (e.g. never lost a fight) shows
+# LOG_STATS_NO_VALUE instead of failing the whole page
+LOG_STATS_NO_VALUE = "—"
+LOG_STATS_ITEM_BELLY_NAME = "[฿{} \\({}\\)]({})"  # Belly and a plain name, linked to the log item
+# Belly linked to the log item, then who it was against as a mention. A mention is a link itself
+# and Telegram does not allow a link inside a link, so it can not be inside the link of the item
+LOG_STATS_ITEM_BELLY_MENTION = "[฿{}]({}) \\({}\\)"
+LOG_STATS_ITEM_BELLY = "[฿{}]({})"  # Belly, linked to the log item
+LOG_STATS_ITEM_TEXT = "[{}]({})"  # A text, linked to the log item
+LOG_STATS_NAME_COUNT = "{} \\({}x\\)"  # Who/what and how many times
+LOG_STATS_NAME_BELLY = "{} \\(฿{}\\)"  # Who and how much belly
 
 # Logs - Fight
 FIGHT_LOG_KEY = "Fights"
@@ -1991,8 +2031,7 @@ FIGHT_LOG_ITEM_TEXT = "{} vs {} \\(฿{}\\)"
 FIGHT_LOG_ITEM_DETAIL_TEXT = "*{}*: {}\n*Date*: {}\n*Win probability*: {}%\n\n{}{}"
 FIGHT_LOG_STATS_TEXT = (
     "*Total fights*: {}\n*Wins*: {} \\({}%\\)\n*Losses*: {} \\({}%\\)\n*Belly won*: ฿{}\n*Belly"
-    " lost*: ฿{}\n*Max belly won*: [฿{} \\({}\\)]({})\n*Max belly lost*: [฿{} \\({}\\)]({})\n*Most"
-    " fought user*: {} \\({}x\\)"
+    " lost*: ฿{}\n*Max belly won*: {}\n*Max belly lost*: {}\n*Most fought user*: {}"
 )
 FIGHT_LOG_ITEM_DETAIL_TEXT_REVENGED = "\n\n>This fight has been [revenged]({})"
 FIGHT_LOG_ITEM_DETAIL_TEXT_IN_RESPONSE = (
@@ -2011,10 +2050,10 @@ PLUNDER_LOG_STATS_TEXT = (
     "\n*Losses*: {} \\({}%\\)"
     "\n*Belly stole*: ฿{}"
     "\n*Belly lost*: ฿{}"
-    "\n*Max belly stolen*: [฿{} \\({}\\)]({})"
-    "\n*Max belly lost*: [฿{} \\({}\\)]({})"
-    "\n*Max Impel Down sentence*: [{}]({})"
-    "\n*Most plundered user*: {} \\({}x\\)"
+    "\n*Max belly stolen*: {}"
+    "\n*Max belly lost*: {}"
+    "\n*Max Impel Down sentence*: {}"
+    "\n*Most plundered user*: {}"
 )
 PLUNDER_LOG_ITEM_DETAIL_TEXT_REVENGED = "\n\n>This plunder has been [revenged]({})"
 PLUNDER_LOG_ITEM_DETAIL_TEXT_IN_RESPONSE = (
@@ -2032,7 +2071,7 @@ DOC_Q_GAME_LOG_ITEM_TEXT = "{} ฿{}"
 DOC_Q_GAME_LOG_ITEM_DETAIL_TEXT = "*Date*: {}\n*Correct apple*: {}°\n\n{}{}"
 DOC_Q_GAME_LOG_STATS_TEXT = (  # Logs - Game
     "*Total summons*: {}\n*Wins*: {} \\({}%\\)\n*Losses*: {} \\({}%\\)\n*Belly won*: ฿{}\n*Belly"
-    " lost*: ฿{}\n*Max belly won*: [฿{}]({})\n*Max belly lost*: [฿{}]({})\n"
+    " lost*: ฿{}\n*Max belly won*: {}\n*Max belly lost*: {}\n"
 )
 
 GAME_LOG_KEY = "Challenges"
@@ -2041,9 +2080,8 @@ GAME_LOG_ITEM_TEXT = "{} vs {} \\(฿{}\\)"
 GAME_LOG_ITEM_DETAIL_TEXT = "*{}*: {}\n*Game*: {}\n*Date*: {}\n*Wager*: ฿{}\n\n{}{}"
 GAME_LOG_STATS_TEXT = (
     "*Total challenges*: {}\n*Wins*: {} \\({}%\\)\n*Losses*: {} \\({}%\\)\n*Draws*: {}"
-    " \\({}%\\)\n*Belly won*: ฿{}\n*Belly lost*: ฿{}\n*Max belly won*: [฿{} \\({}\\)]({})\n*Max"
-    " belly lost*: [฿{} \\({}\\)]({})\n*Most challenged user*: {} \\({}x\\)\n*Most played game*:"
-    " {} \\({}x\\)"
+    " \\({}%\\)\n*Belly won*: ฿{}\n*Belly lost*: ฿{}\n*Max belly won*: {}\n*Max belly lost*: {}"
+    "\n*Most challenged user*: {}\n*Most played game*: {}"
 )
 
 # Logs - Bounty Gift
@@ -2055,9 +2093,8 @@ BOUNTY_GIFT_LOG_ITEM_DETAIL_TEXT = (
     f"*{{}}*: {{}}\n*Date*: {{}}\n*Amount*: ฿{{}}{{}}{LOG_ITEM_DETAIL_GO_TO_MESSAGE}"
 )
 BOUNTY_GIFT_LOG_STATS_TEXT = (
-    "*Total gifts*: {}\n*Total given*: ฿{}\n*Total received*: ฿{}\n*Highest given*: [฿{}"
-    " \\({}\\)]({})\n*Highest received*: [฿{} \\({}\\)]({})\n*Top receiver*: {} \\(฿{}\\)\n*Top"
-    " giver*: {} \\(฿{}\\)"
+    "*Total gifts*: {}\n*Total given*: ฿{}\n*Total received*: ฿{}\n*Highest given*: {}"
+    "\n*Highest received*: {}\n*Top receiver*: {}\n*Top giver*: {}"
 )
 BOUNTY_GIFT_LOG_LEGEND_SENT = "Sent"
 BOUNTY_GIFT_LOG_LEGEND_RECEIVED = "Received"
@@ -2091,8 +2128,9 @@ LEADERBOARD_RANK_LOG_ITEM_DETAIL_TEXT = (
 LEADERBOARD_RANK_LOG_STATS_TEXT = (
     "*Total appearances*: {}\n*Appearances as Pirate King*: {} \\({}%\\)\n*Appearances as"
     " Emperor*: {} \\({}%\\)\n*Appearances as First Mate*: {} \\({}%\\)\n*Appearances as"
-    " Supernova*: {} \\({}%\\)\n*Appearances as Warlord*: {} \\({}%\\)\n*Max rank*: [{}"
-    " \\({}°\\)]({})\n*Max bounty*: [฿{} \\({}°\\)]({})"
+    " Supernova*: {} \\({}%\\)\n*Appearances as Warlord*: {} \\({}%\\)\n*Appearances as Legendary"
+    " Pirate*: {} \\({}%\\)\n*Max rank*: [{} \\({}°\\)]({})\n*Max bounty*: [฿{}"
+    " \\({}°\\)]({})"
 )
 
 # Logs - Income tax event
@@ -2273,6 +2311,7 @@ FEATURE_DEVIL_FRUIT_SELL = "Devil Fruit Sell"
 FEATURE_BOUNTY_LOAN = "Bounty Loan"
 FEATURE_PLUNDER = "Plunder"
 FEATURE_DAILY_REWARD = "Daily Reward"
+FEATURE_REDDIT_POST = "Reddit Post"
 
 # Ability
 ABILITY_TYPE_DOC_Q_COOLDOWN_DURATION = "Doc Q Cooldown"
@@ -2310,7 +2349,7 @@ PLUNDER_LOSE = (
     + "\n\nYou now have a [฿*{}* loan]({}) towards {}"
 )
 PLUNDER_LOSE_IMMUNE = (
-    "{} have been caught trying to rob {}, but your Legendary Pirate status protected you from"
+    "{} have been caught trying to rob {}, but your Admiral status protected you from"
     " any penalties."
 )
 PLUNDER_LOSE_SENTENCE_REASON = "Failed plunder against {}"
@@ -2390,6 +2429,17 @@ DAILY_REWARD_PRIZE_CONFIRM_BELLY = "Belly amount: ฿*{}*"
 AUTO_DELETE_SET = (
     "After how many minutes should the Bot's messages be deleted from the chat?"
     "\n\nCurrent setting: *{}*"
+)
+# Popups (a popup is limited to 200 characters)
+AUTO_DELETE_NOT_ADMIN = (
+    f"{Emoji.DELETE} Auto delete is on, but I'm not an admin here, so I can only delete my own"
+    " messages, not the commands that triggered them.\n\nMake me an admin with"
+    ' "Delete messages" to delete those too.'
+)
+AUTO_DELETE_NOT_GRANTED = (
+    f"{Emoji.DELETE} Auto delete is on, but I don't have the"
+    ' "Delete messages" permission, so I can only delete my own messages, not the commands that'
+    " triggered them.\n\nGive me that permission to delete those too."
 )
 
 # Owner broadcast - gcast/pcast

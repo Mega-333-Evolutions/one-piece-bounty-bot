@@ -12,15 +12,17 @@ import logging
 import signal
 import traceback
 
-from telethon import TelegramClient, events
+from telethon import events
 
 from ._bot import Bot
+from .fast_telethon import DEFAULT_MAX_CONNECTIONS, FastTelegramClient
 from ._message import Message, CallbackQuery, InlineQuery, Update
 from ._types import TelegramUser
 from ._jobqueue import JobQueue
 from .error import (
     BadRequest,
     Forbidden,
+    NetworkError,
     BOT_BLOCKED_BY_USER_MESSAGE,
     BOT_TO_BOT_MARKER,
     CHAT_NOT_ACCESSIBLE_MESSAGE,
@@ -122,20 +124,34 @@ class Application:
         timezone=None,
         connect_timeout: int = 20,
         connection_retries: int = 5,
+        fast_upload: bool = True,
+        fast_upload_max_connections: int = DEFAULT_MAX_CONNECTIONS,
     ):
         self._bot_token = bot_token
-        self._client = TelegramClient(
+        # Telethon's client, with the upload of FastTelethon (see fast_telethon.py): the parts of
+        # a big file go to Telegram through several connections at the same time
+        self._client = FastTelegramClient(
             session,
             api_id,
             api_hash,
             timeout=connect_timeout,
             connection_retries=connection_retries,
+            fast_upload=fast_upload,
+            fast_upload_max_connections=fast_upload_max_connections,
             # We do our own RetryAfter-based retry/backoff (matching the
             # original code's explicit `except RetryAfter` handling in e.g.
             # group_service.py's pin-retry logic and broadcast_service.py),
             # so we don't want Telethon silently sleeping through flood
             # waits before that code ever sees them.
             flood_sleep_threshold=0,
+            # When Telegram answers a request with an internal error several
+            # times in a row (Telethon retries those on its own), Telethon
+            # gives up with a bare `ValueError: Request was unsuccessful 6
+            # time(s)` that says nothing about what Telegram answered. With
+            # this it raises the last error Telegram sent instead
+            # (RpcCallFailError, InterdcCallErrorError, ...), which
+            # translate_errors() turns into a NetworkError that says so.
+            raise_last_call_error=True,
         )
         self.bot_data = {}
         self._user_data_store = {}
@@ -185,6 +201,16 @@ class Application:
                     # is the one place that can handle all of them consistently, at info level
                     # instead of as a scary "unhandled exception" report.
                     logger.info(f"Background task {name or '<unnamed>'}: {reason}, skipping ({e})")
+                elif isinstance(e, NetworkError):
+                    # Telegram answered with internal errors (see _errors.py). It goes away by
+                    # itself and says nothing about a bug in the task, so it is logged but not
+                    # reported, as manage_message.py does with the updates: every task that
+                    # sends something would otherwise send a report of its own while Telegram
+                    # is having issues
+                    logger.warning(
+                        f"Background task {name or '<unnamed>'}: Telegram failed, giving up on"
+                        f" it ({e})"
+                    )
                 else:
                     logger.exception(f"Unhandled exception in background task {name or '<unnamed>'}")
                     await self.bot.report_error(

@@ -1502,11 +1502,11 @@ which.)
   nothing about the chat, user or message involved. It now prints `Update({...})` with the
   chat, the sender and the text (or the callback data / the inline query), and can't raise.
 - It also had no `to_dict()`, which `bounty_service.add_or_remove_bounty` calls when it logs a
-  player who doesn't have enough bounty, and when it clamps a pending bounty that would go
-  negative. Whenever the caller passed the update (gift, loan, Devil Fruit purchase, Doc Q,
-  fights and plunders, wager games, Impel Down bail), that line raised `AttributeError:
-  'Update' object has no attribute 'to_dict'` instead of the "not enough bounty" answer, and
-  the player got an error report instead of an answer. Rare - most of those flows check the
+  player who doesn't have enough bounty, and when a pending bounty goes negative (it was clamped
+  to 0 there until Nov 5, see Round 3, 9). Whenever the caller passed the update (gift, loan,
+  Devil Fruit purchase, Doc Q, fights and plunders, wager games, Impel Down bail), that line raised
+  `AttributeError: 'Update' object has no attribute 'to_dict'` instead of the "not enough bounty"
+  answer, and the player got an error report instead of an answer. Rare - most of those flows check the
   balance first - but the wrong failure. `to_dict()` now exists on `Update` and its parts
   (`Message`, `CallbackQuery`, `InlineQuery`, `TelegramUser`, `Chat`), as in PTB: only the
   fields that are set, media only marked as present.
@@ -1518,8 +1518,8 @@ checked: a normal leave still leaves once, the updates chat is still never left,
 wait / timeout / 403 / an unrelated `BadRequest` / any other error while leaving all still
 surface and are reported. The real `add_or_remove_bounty` against an in-memory database
 with the project's real tables, with an update passed: not enough bounty, and a pending
-bounty clamped to 0 - `AttributeError` before, the "not enough bounty" answer
-(`CommonChatException`) and a clean clamp now. **What I could not verify:** a real Telegram
+bounty clamped to 0 (it isn't any more, see Round 3, 9) - `AttributeError` before, the "not enough
+bounty" answer (`CommonChatException`) and a clean clamp then. **What I could not verify:** a real Telegram
 server (the error object is built the way Telethon builds it), and why the bot was already
 out of that channel.
 
@@ -1880,7 +1880,8 @@ command is refused is a one-word change per command there.
 
 **Not affected:** private chats (replying to the bot's own messages is how its screens work there),
 button presses (they aren't replies, so a Delete / Back / confirm button on a bot message works as
-before), and commands sent *by* an anonymous admin (the sender side behaves as it did). Rows of
+before), and commands sent *by* an anonymous admin (they were not touched by that change; the entry
+"Anonymous admins can no longer use the bot" further down is what happens to them now). Rows of
 bots that earlier versions saved in the `user` table stay where they are; nothing uses them now.
 
 **On verification:** the real `manage_after_db()` / `validate()` with real compat `Update` /
@@ -2130,6 +2131,2396 @@ command or a button still does nothing, press it once: the error is now in the e
 `ERROR_LOG_CHAT_ID`), and that text, or just the name of the command or button, is what is needed to
 find it.
 
+## Anonymous admins can no longer use the bot; a button on a deleted message and a game type swapped mid-game no longer crash
+
+Three errors from the error chat (Oct 31), each reproduced first on the code as received and then
+fixed. They have nothing in common except that all three were already in the PTB source or came
+from a state the compat layer left half-filled.
+
+### 1. `/status@one_piece_bountybot` from an anonymous admin: `TypeError: expected string or bytes-like object, got 'NoneType'`
+
+**What was happening.** Telethon reports no sender at all for a message an anonymous admin posted
+as the group (only their custom title, which the logs show as `"author_signature": "God"`). The compat
+layer (`Message.from_telethon`) left both `from_user` *and* `sender_chat` empty for it, so the
+update looked like it came from nobody. The bot went on with an empty `User()` that has no name,
+and the first thing that needs the name (`/status` mentions the user) crashed. In PTB the same
+message has `sender_chat` = the group itself, and that is how the original code told anonymous
+admins apart; the compat layer had lost that.
+
+**What changed.**
+- `src/tg_compat/_message.py`: a message in a group (supergroup or old-style group) that has no
+  sender and isn't the bot's own now gets `sender_chat` = the group, as in the Bot API. (If
+  Telegram does send the group as the sender but Telethon can't resolve it, the same result.)
+  Channels posting in a group already had `sender_chat` = the channel, unchanged.
+- `manage_after_db()` (`src/chat/manage_message.py`): a group message sent by a *chat* instead of a
+  user is stopped before anything is saved or run. **A channel's** message is ignored silently
+  (what the original did through `AnonymousAdminException`). **An anonymous admin's** message is
+  ignored too, unless it is a command of this bot: then the bot answers with the warning below.
+  "A command of this bot" is decided the way the normal flow does: a known group command with
+  `/ . , !`, with or without this bot's `@username`; a command for another bot
+  (`/status@another_bot`), a command nobody knows, and normal messages get no answer.
+- `message_service.message_is_from_anonymous_admin()` is the one place that says "this is an
+  anonymous admin" (the sender chat is the chat the message is in).
+
+**The warning** (`ANONYMOUS_ADMIN_COMMAND_ERROR`, in `resources/phrases_en.py` and `phrases_fa.py`,
+in the language of the group, as a reply to the command, in the same topic of a forum):
+
+> ⚠ **Anonymous admins can't use this bot**
+>
+> Messages sent as an anonymous admin come from the group itself, so I can't tell who is behind them.
+>
+> To use commands, turn off **Remain Anonymous** in your admin permissions, then send the command again.
+> _Group info → Administrators → your name_
+
+It has a **Delete** button. Nobody can tell which admin the message was from, so **any admin of the
+group** can use it: it deletes the warning and, best effort (the bot needs the "delete messages"
+right), the command that caused it. Anybody else gets the alert "Only an admin of this group can
+delete this message" (`KEYBOARD_DELETE_ONLY_BY_ADMINS`). The button carries `{"dla":1}`
+(`ReservedKeyboardKeys.DELETE_BY_ADMINS`, checked at the top of `validate()`), not a list of users.
+An admin who keeps trying gets **one warning per chat per 15 seconds**
+(`ANONYMOUS_ADMIN_WARNING_EVERY_SECONDS`), and it is deleted by the group's auto delete like the
+bot's other messages when that is on. Nothing is saved for the admin (no user row, no bounty).
+
+**Things worth knowing.** The bot now ignores *everything* an anonymous admin sends, not only
+commands: the main group's message filter and Silence mode no longer act on their messages (they
+can't be matched to a player). No warning is sent in a group the bot isn't allowed in
+(`LIMIT_TO_AUTHORIZED_GROUPS`). Players who are admins but not anonymous are not affected.
+
+### 2. A button pressed on a message the bot can't fetch: `AttributeError: 'NoneType' object has no attribute 'type'` / `'query'`
+
+**What was happening.** When the message a button belongs to is gone (typically deleted by auto
+delete just before the button was tapped) Telethon can't fetch it, so the update has a button press
+but no message and therefore no chat. `get_message_source()` looked at the chat, failed, then
+looked at `update.inline_query.query` of an update that has no inline query, and failed again.
+
+**What changed.** `manage_after_db()` answers such a button press right away with an alert, in the
+language of the user when the bot knows them, "This message is no longer available. Please send the
+command again" (`CALLBACK_MESSAGE_NOT_AVAILABLE`), and stops: there is no chat to work in. Also,
+`get_message_source()` returns "no source" for an update that has neither a chat nor an inline
+query instead of raising. Inline queries are unchanged (the bot has no buttons on inline results
+that call back, only links).
+
+### 3. Background task: `ValueError: Unsupported game type: 1` (Guess or Life hint loop)
+
+**What was happening.** The buttons that pick a game (Guess or Life, Rock Paper Scissors, ...)
+could be tapped again after the game had been picked: twice quickly, a second button, or a button
+of a game already accepted and running. `screen_game_selection` then set the game's type and put
+its status back to "waiting for the opponent" unconditionally, because `validate_game()` only
+refuses *finished* games. The hint loop of a running Guess or Life game woke up, found type 1
+(Rock Paper Scissors) and had no waiting time for it: the error. (The timeout started by that
+second tap would also have treated the running game as an unaccepted request and removed it.) The
+same lines are in the PTB source.
+
+**What changed.**
+- `screen_game_selection.py`: a game type is only accepted while the game is waiting for it
+  (status "awaiting selection"). Later taps are ignored (one `INFO` line in the log). Cancel still
+  works whatever the status.
+- The hint loops of Guess or Life, Punk Records and Shambles / Who's Who stop quietly if the game
+  is no longer of their type when they wake up, instead of crashing on the next round. Unchanged
+  games loop exactly as before.
+
+### On verification
+
+`test_anon_admin.py` (88 checks) drives the real `manage()` / `manage_after_db()` / `validate()`,
+the real compat `Message.from_telethon` / `Update` / `Chat` / `CallbackQuery`, the project's real
+tables on in-memory SQLite, the real message-sending code and the real game screens and loops;
+only the network calls, the admin lookup, the spam check, the sleeps of the loops and the
+terminology download are replaced. The three updates of the report are rebuilt as they are logged.
+On the code as received **35 checks fail, with the three errors of the report**: the `TypeError` of
+`/status`, the `AttributeError ... 'query'` of the button, and `ValueError: Unsupported game type: 1`
+from `guess_game_countdown_to_start` -> `run_game` (also from the Punk Records and Shambles / Who's
+Who loops). On this version all 88 pass: the anonymous admin's `/status@one_piece_bountybot` (and
+12 other commands and spellings, with and without the bot name; the warning also in Persian) gets exactly one warning
+with a Delete button and no handler runs and no row is saved; normal messages, commands for another
+bot, unknown commands, a lone `/`, and a channel's messages get nothing; one warning per 15
+seconds per chat and not across chats; forum topics; unauthorized groups; an admin's tap on Delete
+removes the warning and the command, a member's tap only gets the alert; the button without a
+message gets the alert (English and Persian) and no error is reported; a second tap on the game
+buttons changes nothing, a first tap works, Cancel works, and the three hint loops end quietly when
+the type was swapped and keep looping when it wasn't. The 15 older test suites that fit
+the current code (1,279 checks) give the same results on the code as received and on this version
+(one more, for the Crew disband job, was written for an earlier version of that function and fails
+the same way on both). **What I could not
+verify:** a real Telegram group (I rely on Telethon's documented behaviour that an anonymous
+admin's message has no sender, and the code also copes with the group itself being the sender), and
+whether the bot has the "delete messages" right in your group (without it the command stays and
+only the warning is deleted).
+
+## Round 3 (Nov 1 to Nov 7): Who's Who results, Admiral / Legendary Pirate privileges, two players pressing Accept together, Smile ability cap, errors from the logs, Telegram's internal errors, the two rare game-start cases, a negative pending bounty is no longer clamped to 0, symbols in the poster name are ignored, a poster name with Arabic decorations showed only its first letter, a button pressed on a message that had just been deleted was reported as a bug, messages written in the language of the player who caused them instead of the language of the chat they go to
+
+Fifteen things from your messages, each reproduced first on the code of the previous delivery and then
+fixed. Two of them (1 and 2) turned out to be the same bug, and so did the two errors of Nov 3 and 4
+(7). The two rare cases left over from 4 are fixed in 8, the pending bounty that is no longer
+clamped to 0 is 9, the poster name without spelled-out symbols is 10, the poster name that showed
+only its first letter is 11, the error about a message that had already been deleted is 12, and the messages that came out
+in the wrong language are 13.
+
+### 1. Who's Who global challenge: the winner got no "you won", the loser no "you lost"
+
+**What was happening.** A player who typed the right answer ("Caribou") had the game saved as won,
+and then the bot went on to build the final picture for the result message. That picture is a file
+in the temp folder, and by the time a global challenge is answered it can be gone (the temp folder
+is emptied by the `TEMP_DIR_CLEANUP` timer, every 12 hours by default, and a global challenge waits
+for its opponent for hours). To get the picture again the game needs the
+character, and `get_guess_game_final_image_path()` handed it the plain `dict` the board is stored
+as (`WhosWho(**json_dict)`), so it crashed with `'dict' object has no attribute 'anime_image_url'`
+before one message was sent. The game was already won, so the second "Caribou" got "This game has
+ended". The loser's "you lost" depended on the winner's message having worked (private games) or
+was written in the language of the winner (global games: the footer of the notification).
+
+**What changed (`src/service/game_service.py`).**
+- `get_guess_game_final_image_path()` builds the board the way the game itself does (a real
+  `Character` / `Terminology` object), for Who's Who and Shambles.
+- `guess_game_validate_answer()`: the winner's message, the loser's message and the edit of the
+  group message are independent now. A failure in one (the picture, a photo Telegram refuses, a
+  player who blocked the bot) no longer stops the next one; the first problem is raised when
+  everything else was done, so that it is still reported. A player who blocked the bot is not an
+  error (`is_unreachable_recipient_error`).
+- `send_guess_game_result_message()` (new): the result goes with the final picture, and without
+  it (as plain text) if the picture can't be built or sent. The player always gets the result.
+- Every text is written in the language of the player who reads it: the winner's, the loser's and
+  the group's (`end_game`, `end_text_based_game` and the new helper set it per recipient and put the
+  caller's language back afterwards). Before, the loser's message and the footer of the notification
+  came out in the language of the player who finished the game.
+
+### 2. `FileNotFoundError: '/app/temp/....jpg'` then `'dict' object has no attribute 'anime_image_url'` (Nov 3, "Zeo")
+
+The same bug as 1, as it appears in the log: `WhosWho.__init__` looks for the image, it is not in
+`/app/temp` any more, the fall-back to the images that ship with the bot gets a `dict` instead of
+the character. Fixed by 1. (The other places that rebuild a board from its JSON,
+`get_generic_boards_for_guess_game()`, `Game.get_terminology()` and `get_board_object_from_json()`,
+already build the real objects.) Nothing in `cleanup_temp_dir()` was changed: it removes every file
+of the temp folder whatever its age (`... or True`, as in the PTB source), so a game image does not
+survive a cleanup; it is simply made again now.
+
+### 3. Admirals and Legendary Pirates
+
+- **Combat losses and income tax: Admirals** (the Admin rank, `User.is_admin`) are immune to losing
+  fights and plunders (no loan, nothing owed) and pay no income tax. **Legendary Pirates no longer
+  are**: they lose and pay like everybody else. (`user_has_combat_loss_immunity()` in
+  `user_service.py`, `get_tax_deductions()` in `income_tax_service.py`. The enum value
+  `IncomeTaxDeductionType.LEGENDARY_PIRATE` stays so that income tax events saved before can still be
+  read.)
+- **Tax on gifts and loans (`get_transaction_tax()` in `bounty_service.py`): 0 whenever an Admiral
+  or a Legendary Pirate is the sender or the receiver**, whatever the rank of the other side is. It
+  used to let the sender's own rank decide when the sender was a boss himself, so a Pirate King or a
+  Warlord sending to an Admiral or a Legendary Pirate still paid (with his discount); for a regular
+  player sending to them, or them sending to anybody, it was already 0. Pirate Kings and Warlords
+  keep their discount when they send to a regular player; the crew discount and the Devil Fruit
+  ability apply as before to everybody else.
+- Texts: the Legendary Pirate appointment notification lists the new privileges ("No tax on gifts
+  and loans, whether you send or receive them"), and the "you were caught robbing but were protected"
+  message says Admiral (English and Persian).
+
+### 4. Two players pressing Accept on the same global challenge
+
+**What was happening.** The Accept button stays on every screen until the bot has edited the
+message, which takes a moment after the first press. A second press in that moment read the same
+challenge, took the wager again or answered "Item in wrong status", and the two raced to edit the
+message (the flicker, the errors). Worse, a Cancel by the challenger in that moment deleted the game
+that had just started.
+
+**What changed.**
+- `screen_game_opponent_confirmation.py` (the Accept / Cancel buttons under the challenge): only a
+  challenge still waiting for its opponent reacts. Any other press is ignored completely: nothing is
+  sent or edited or deleted, one `INFO` line is logged, the button just gets its empty answer. The
+  press that gets the game does so with one conditional `UPDATE ... WHERE status = awaiting`, so two
+  presses at the very same time can't both start it. If starting the game fails (the player has less
+  bounty than the wager now, for example) the claim is given back and the challenge can be accepted
+  again.
+- `screen_game_global_start_opponent.py` (the Accept that goes through the private chat) already had
+  the claim; it now gives it back the same way when starting fails, so a player does not stay the
+  opponent of a game he did not pay for.
+
+The two rare cases that were left out of this first fix (the challenger's own "Start as global"
+button pressed at the same moment, and an error after both wagers were taken) are fixed now, see 8.
+
+### 5. Smiles: the ability is 1 to 99%, never 100
+
+`create_smile()` (the only place a Smile is made: the daily reward) drew the ability from 1 to 100;
+it is `SMILE_ABILITY_MIN_VALUE` (1) to `SMILE_ABILITY_MAX_VALUE` (99) now, evenly. **Smiles that
+already exist are not changed.** To bring the ones with 100% down to 99% (optional, run it once on
+the database):
+
+```sql
+UPDATE devil_fruit_ability SET value = 99
+WHERE value = 100 AND devil_fruit_id IN (SELECT id FROM devil_fruit WHERE category = 6);
+```
+
+### 6. `/status` crashed on `FloodWaitError ... (caused by GetUserPhotosRequest)` (Nov 3)
+
+Telegram limits how often a bot may look up profile photos and answers the ones over the limit with
+a flood wait (3 seconds here); the compat layer turns it into `RetryAfter`, and the bounty poster
+(which only wants the photo as its portrait) let it take the whole command down.
+`get_user_profile_photo()` in `user_service.py` now:
+- waits the flood wait out **once** when it is up to 5 seconds (`PROFILE_PHOTO_MAX_FLOOD_WAIT_SECONDS`)
+  and tries again, so the player normally still gets his own photo on the poster;
+- remembers the flood wait for the whole bot: lookups that start while it is on don't hit Telegram
+  again (they wait for it, or skip the photo when it is longer than 5 seconds);
+- on anything else Telegram refuses (timeout, network, bad request...) or if it still fails after
+  the wait: no photo, and the poster is made with the default portrait, exactly as for a player who
+  has no profile photo. A warning is logged, nothing is raised.
+
+### 7. `ValueError: Request was unsuccessful 6 time(s)` from the Reddit job and from `/reward` (Nov 3 and 4)
+
+**What was happening.** Both reports (`Error running job reddit_post_one_piece` and
+`Error handling update: /reward@one_piece_bountybot`) are the same failure. Telegram's own servers
+answered a request (sending a picture) with an internal error (`RPC_CALL_FAIL` and its relatives)
+six times in a row. Telethon retries those itself, 2 seconds apart, and then gives up with a bare
+`ValueError: Request was unsuccessful 6 time(s)` that doesn't say what Telegram answered. The compat
+layer made that a plain `TelegramError`, which the job runner and the update handler report as a bug
+of the bot. **That Telegram failed is not something the bot can cure, and the traces don't show why**
+(an outage, the picture, the data centre that holds it); what the bot did about it was wrong in
+several places:
+
+- `_errors.py`: Telegram's internal errors (Telethon's `ServerError` family, and the
+  `Request was unsuccessful` text) become a `NetworkError` whose text says "Telegram is having internal
+  issues" and names the error; Telegram's 503 `TimedOutError` becomes `TimedOut`. Every other error
+  keeps the class it had. The update handler already logs `NetworkError` / `TimedOut` as a warning
+  instead of reporting it, so the `/reward` report stops by itself.
+- `runtime.py`: the Telethon client is built with `raise_last_call_error=True`, so what is raised is
+  the last error Telegram sent (`RpcCallFailError`, `InterdcCallErrorError`...) instead of the bare
+  `ValueError`; next time the log says what Telegram answered.
+- `screen_daily_reward.py` (`/reward`): the reward is paid *before* the picture is sent, so a picture
+  that failed raised the error, nobody was told about the reward and the prize day offer after it
+  was skipped. Now, when the picture can't be sent for any Telegram reason (internal errors, a
+  timeout, a refused picture - the text of the reward with the shop and challenge lists is long), the
+  same text goes out as a plain message with the Delete button, its message id is kept as the reward's
+  and the prize day offer is made as always. If not even the text can be sent the error is raised as
+  before (a network error: a warning in the log).
+- `reddit_service.py` (the Reddit job): Telegram fetches the picture from Reddit by itself. Whether it
+  refuses it (`BadRequest`, as before) or fails trying (internal errors, a timeout), the bot now
+  downloads the picture itself, resizes it and uploads it (that fallback already existed for
+  `BadRequest`; the download now runs in a thread so the bot doesn't stand still while Reddit is slow,
+  and the temporary file is deleted also when the upload fails). A post that still can't be sent
+  because Telegram fails is **not** marked as seen, so a later run sends it, and the job goes on to the
+  next post; after 2 posts failing in one run (`MAX_TELEGRAM_FAILURES_PER_RUN`) the run stops. Nothing is
+  reported for that, a warning is logged. A post Telegram refuses twice is marked as seen and skipped
+  as before, and anything that isn't Telegram failing is still raised and reported.
+- `_jobqueue.py` and `runtime.py`: a job or a background task that fails with Telegram's internal errors
+  (`NetworkError`) is logged as a warning, not reported, like the updates. Timeouts (`TimedOut`) are
+  reported there exactly as before.
+
+If it keeps happening for the same picture, the warning now carries the name of Telegram's error, which
+is what to look at (`raise_last_call_error` also makes Telethon's own warning name the request).
+
+### 8. The two rare game-start cases left over from 4 (Nov 4)
+
+**8a. The challenger's "Start as global" pressed at the same moment as an Accept in the group, or
+pressed twice.** `screen_game_global_start_challenger.py` now claims the start with one conditional
+`UPDATE ... WHERE status = awaiting`, as the Accept does. The press that loses does nothing at all
+(it doesn't even save the player), so the challenger's wager is taken once and the game is started
+once. Before, both took the challenger's wager and saved their own version of the game over each
+other's: the game ended up with an opponent or as a global challenge depending on who saved last, and
+the stake of the player who accepted could be lost. If the start fails the claim is given back, as for
+the Accept.
+
+**8b. An error after both wagers were taken, while a game accepted in the group is starting.**
+- `collect_game_wagers_and_set_in_progress()` saves the players and the game in one transaction
+  (nothing waits inside it, so no other handler can run in the middle).
+- The group Accept now saves the game together with the wagers. Before, the opponent and the doubled
+  wager reached the database only when the first board was saved, so a game that failed before that
+  was left started with a single wager and no opponent in its row. The refund of a game that is ended
+  later is worked out from the row, so the timer of inactive games returned the challenger's stake
+  only and the stake of the player who had accepted was lost.
+- If starting the game fails before it has a board (the board of a guess game could not be built, the
+  first board of Rock Paper Scissors / Russian Roulette could not be made), nobody can play it and no
+  button leads to it (the challenge was accepted, so Accept does nothing). It is now ended at once as a
+  forced end and both players get their stake back, instead of waiting for the inactivity timer
+  (`end_game_that_did_not_start()` in `screen_game_manage.py`); the error then goes on as before. A game
+  that already has its board is kept whatever else failed: it can be played, and the inactivity timer
+  now returns both stakes if nobody does. The player who pressed Accept is not saved by the handler
+  afterwards, or the bounty from before the refund would have been written over it.
+- Not done on purpose: the challenger's start and the opponent's start of a global challenge (private
+  chat) are not ended like that. Their row is complete and the player can press Play again, which builds
+  the board. And the challenger's cooldown entry that the start counted stays counted when a start fails
+  and the stakes are refunded, as it does for a game ended by the inactivity timer.
+
+### 9. A negative pending bounty is no longer clamped to 0 (Nov 5)
+
+"I want the bot to stop clamping negative pending bounty to 0." There was one clamp, in
+`add_or_remove_bounty()` (`bounty_service.py`), and it is gone. Releasing a wager from the pending
+bounty (a game that ends, a prediction that is settled, a bet that is refunded) that would take it
+below 0 used to set it to 0, while the bounty was credited in full. A player whose pending bounty had
+already been given back - by a bounty reset, by the owner's revert, by an old bug that left a stake out
+- was therefore paid the stake a second time and nothing ever took it back: bounty plus pending
+bounty grew by the missing amount. (The clamp also only acted the first time the pending bounty crossed
+0; from then on every further release took it lower anyway.)
+
+The pending bounty is now left as it is. Example: 10M bounty and 2M pending, a game ends and 5M is
+released: 15M bounty and -3M pending (it used to be 0), so bounty plus pending bounty is 12M, as before
+the release. The next bounty reset settles it like any other pending bounty (`bounty + pending`, then
+the usual halving; anything below 0 ends as 0, so a reset never leaves a negative bounty - checked with
+the real `reset_bounty()`).
+
+The log changed with it: when the pending bounty first goes negative there is now one warning (it was
+an error that said "CLAMPED") with the user, the amounts, the event and the stack, to find where the
+extra release comes from. It is not repeated for the releases after that. The stack is also printed
+as lines now, not as a Python list.
+
+What it looks like: `/status` shows the pending bounty line whenever it is not 0, so a negative one
+reads `Pending bounty: ฿-3,000,000`. The bounty-gain limit (`User.has_bounty_gain_limitations()` and the
+same condition in SQL) adds the pending bounty to the bounty, so a negative one counts against the player
+there. The other places that read the pending bounty (the owner's revert commands and the reset) already
+worked with signed values. One thing to know: the owner's revert of a negative pending bounty takes it off
+the bounty, and if the bounty is smaller than that, the bounty is negative until the next reset turns it
+into 0.
+
+Not changed: what is already in the database. Nothing is recalculated.
+
+### 10. Symbols in the bounty poster name are ignored, not spelled out (Nov 5)
+
+"Why the hell bot says heart in bounty poster name - if it can't print a special character then just
+ignore it." A player whose name was a "Shakky" with hearts around it got a poster that said
+HEARTSSHAKKYHEARTS (reproduced with the real `get_bounty_poster()`; the exact decoration characters
+can't be read off the screenshot, so I used stand-ins that give the same text on the previous delivery).
+
+Cause: `get_bounty_poster_name()` (`bounty_poster_service.py`) turns the characters the poster font can't
+print into Latin letters with `unidecode`, and keeps the result if it is one clean word. But a symbol is
+not transliterated by `unidecode`, it is NAMED: `♡` and `♥` are "hearts", `♠` "spades", `♣` "clubs", `♦`
+"diamonds", `€` "EUR", `£` "PS", `°` "deg", `§` "SS", `℃` "degC" ... - each one clean word, so they passed
+and were printed as part of the name.
+
+Now a symbol or a punctuation mark (Unicode category S or P) is never turned into a word: it is ignored,
+like every other character the poster can't print. 381 characters changed (checked over every character
+of the first three Unicode planes: nothing else changed - not the letters, digits and marks of any
+script, and not the symbols that stand for ONE letter or digit, which were kept before: `Ⓐ` -> A, `₦` -> N,
+`×` -> x, `①` -> 1). A name made only of such symbols is the fallback name UNKNOWN, as a name made only of
+emoji already was.
+
+The `•` between the words of a long name is not touched, as you asked. It does not come from the bot but
+from the poster library (`one-piece-wanted-poster`), which replaces the spaces of a name of 14
+characters or more, or with a "D.", by a bullet: `MONKEY•D•LUFFY`. (It is a bullet, drawn as a round dot
+in the middle of the line, which is why it can look like a full stop.) Removing a symbol can change
+whether a name reaches the 14 characters: `Zoro ♠ Sanji ♥ Nami` is now ZORO•SANJI•NAMI, where it was
+ZORO•SPADES•SANJI•HEARTS•NAMI.
+
+Not changed: names in Arabic, Persian, Hindi and the like are drawn as they are with their own fonts, and
+a symbol in them is drawn if the font has it (a heart is drawn as a heart). The name plates of the posters
+of such names that I rendered come out pixel for pixel as before. A symbol the font does not have is a blank
+gap there, not a word (that changed the next day, see 11: it is ignored there too).
+
+### 11. A poster name with Arabic decorations showed only its first letter: "Mɪ፝֟ɴᴀᴛᴏـــــــــﮩ٨" (Nov 6)
+
+"Why it shows only M, where is inato?" The name, as you sent it as text: `M`, a small capital `ɪ`, two
+marks (one Ethiopic, one Hebrew), small capitals `ɴ ᴀ ᴛ ᴏ`, nine Arabic tatweels (the long bar), an Arabic
+heh (`ﮩ`) and the Arabic-Indic digit eight (`٨`), 19 characters. Reproduced with the real
+`get_bounty_poster()` on the previous delivery: the poster shows the M, a blank gap as wide as five
+letters, and the bar.
+
+Cause: the tatweels and the heh are Arabic-script characters, so `get_native_script()` says the name is
+Arabic and the poster draws it with its own native-script code instead of the poster library's font (which
+only has Latin). There every run of one script is drawn with the font of that script, and everything else -
+Latin letters, digits, punctuation, spaces - with the Latin name font (`Blogger_Sans-Bold.otf`). That font
+has all of ASCII, the accented letters and the hearts, but no glyph for the small capitals. A font does not
+fail for a character it doesn't have: it draws nothing and still leaves the room of one (114 px at the size
+of the name on the poster; the Arabic and Devanagari fonts draw an empty box). Five missing letters, then,
+and the bar. Without any Arabic or Devanagari character a name never goes through this code: `Mɪɴᴀᴛᴏ` alone
+was always MINATO. The same blank gaps were there for anything else the Latin font doesn't have in such a
+name: the Arabic-Indic digits and the Arabic punctuation (`علی ٢٠٢٤` showed `علی`), the Devanagari digits and
+danda, symbols like ★ ✿, emoji, Chinese letters, the small capitals after a real Arabic word (`سیب ᴘɪʀᴀᴛᴇ`).
+
+Now `_segment_by_script()` looks at every character before it is drawn, against the font it would be drawn
+with (`_font_can_draw()`: it draws the character small and compares it with what the font draws for a
+character no font has; the answer is kept, so a new character costs about 0.2 ms once):
+
+- A letter the Latin font doesn't have is written the way the other posters write it
+  (`get_bounty_poster_name()`): `ɪɴᴀᴛᴏ` is `INATO`, `ᴘɪʀᴀᴛᴇ` is `PIRATE`, `你好` is `NiHao`. A small capital is
+  always a capital letter (`unidecode` makes some of them lowercase, `ɴ` -> `n`, and the name would read
+  `MInATO`); everything else keeps the case `unidecode` gives it.
+- A digit, a punctuation mark or a symbol the Latin font doesn't have is drawn with the font of its own script
+  when its Unicode name says it belongs to one and that font has it: the Arabic-Indic and Persian digits, the
+  Arabic comma and question mark, the Devanagari digits and danda. Otherwise it is ignored (★ ✿ emoji), or
+  written the way the other posters write it (`①` is `1`).
+- A mark the Latin font doesn't have (the Ethiopic and Hebrew ones of your name) is dropped. Most take no
+  room, but the spacing and enclosing ones took the width of a letter.
+- When something was ignored, the spaces that end up next to each other become one and the ones left at the
+  ends of the name are removed, as on the other posters (`سیب ★ FARZIN` has one space between the words, not
+  two). A name where nothing was ignored is left exactly as it is.
+
+The reported name now reads `MINATO`, then the Arabic part: the digit `٨`, the heh and the bar, in the order
+Telegram shows them (that part is read right to left, so the digit is next to the O and the bar is at the right
+end). The poster is pixel for pixel the poster of `MINATOـــــــــﮩ٨` (the same name with plain capitals), and
+reading the name plate back with tesseract says MINATO (it read nothing sensible before).
+
+If looking at a font ever fails (the file can't be opened), the poster is still made: the existing fallback
+for a native-script name that can't be drawn gives it the Latin name of the other posters instead.
+
+Not changed:
+- Which names are drawn this way. A name with only Arabic decorations among Latin letters (tatweels, a heh)
+  is still drawn natively, so the decoration shows on the poster as it does in Telegram. The alternative is to
+  not count a tatweel or a presentation-form letter as Arabic text, which would put such a name through the
+  other posters' code: MINATO8 in the poster's serif letters, with no bar. That is a rule in
+  `get_native_script()`; say if you would rather have it.
+- Whatever was drawn before. The names I compared pixel for pixel with the previous delivery (135: real
+  Arabic, Persian and Hindi names, mixed ones, names with hearts, accents, zero width non-joiners, vowel signs
+  and diacritics) come out identical, and so does every character of the first three Unicode planes that the
+  Latin font has, or that is a space, a control, a zero width character or a letter of a native script.
+- The Latin letters of such a name are drawn in the sans-serif Blogger Sans, not in the serif of the other
+  posters (that is how the native-script code was written).
+
+### 12. A button pressed on a message that had just been deleted: "Message to edit not found" was reported as a bug (Nov 7)
+
+The report: a button press (`"data": "{\"a\":5612880,\"v\":0,\"u\":[294],\"sc\":7}"`) on a photo message of
+the group "One Piece Chat" ("... you have been challenged by ... to play Who's Who with a wager of ... If the
+challenge is not accepted within 60 seconds, it will be automatically rejected."), and the traceback
+`manage()` -> `manage_after_db()` line 648 -> `full_message_or_media_send_or_edit()` -> `full_media_send()` ->
+`edit_message_caption()` -> `BadRequest: Message to edit not found` (Telethon's `MessageIdInvalidError`).
+
+Reading the button: `sc: 7` is the screen of the Accept / Reject buttons of a challenge, `v: 0` is the "No" one,
+`u` the only player who may press it (the challenged one), `a` the game. The challenged player rejected a
+Who's Who challenge.
+
+Cause: line 648 is the last of the three ways the bot shows an error to a player when a command or a button
+raises a chat error (`CommonChatException`, `GroupChatException`, `PrivateChatException`, like "Game not
+found"): it edits the message the button is on, as text, then as the caption of a media message, then
+without any formatting. All three failed with "Message to edit not found": the message was no longer there. It
+had been deleted between the moment the button was tapped (the bot had fetched the message by then, the
+report has its whole text) and the moment the bot edited it. An exception raised inside an `except` block
+is not caught by the `except BadRequest` next to it, so the last failure went straight to the catch-all of
+`manage()` and was reported as "Error handling update". Nothing can be done about a message that is gone, so
+this was never a bug of the bot, only a report of something that happens in a chat. The traceback only has
+the last exception, not the chat error that was being shown; the one I can find on the path of that button
+is "Game not found" (the game of a challenge that was cancelled, timed out or answered a moment before, and
+whose message went with it), but I can't confirm it from the report, and it does not matter for the fix.
+
+Reproduced with the real chain (`manage()` -> the group chat manager -> the real screen of that button -> the
+real message sending code) and a Telegram that answers "Message to edit not found" for the messages that were
+deleted: on the previous delivery the bot makes five edits of the deleted message (the three ways, two of
+them with a second try as a caption) and reports the error, as in your report. When the game is still there
+the same press fails earlier, in the edit that says "... has rejected the challenge", and is reported too;
+the game was not deleted then either, and stayed open until its 60 seconds ran out.
+
+Now:
+- `manage_after_db()` (`manage_message.py`): when showing a chat error, or "Item not found", on the message of
+  a button fails with "Message to edit not found", the bot stops there (the other ways would fail the same: one
+  edit, not five), writes a warning in the log and tells the player with an alert, the one a button on a message
+  the bot can't fetch already got: "This message is no longer available. Please send the command again". On a
+  message that is gone there is no other place left to tell them. Any other BadRequest while showing the error
+  is handled exactly as before: the three ways are all tried and then it is reported.
+- The `except BadRequest` of `manage_after_db()`: a "Message to edit not found" that comes from the edit of a
+  screen itself is now an expected occurrence like the ones already listed there (message is not modified, query
+  too old, chat not accessible): a warning in the log, not an "Error handling update". The player is not told
+  anything then, as the message that was deleted may not even be the message of the button. Every other
+  BadRequest is still reported.
+- The "No" of a challenge (`screen_game_opponent_confirmation.py`): the edit that says the challenge was
+  rejected now ignores a BadRequest, as the edit of the same message when the 60 seconds run out already did, so
+  the game is deleted even when its message is gone. Before, the error left before the game was deleted.
+  Nothing is held for a challenge that is waiting for its opponent, so no money moves.
+- `is_message_to_edit_not_found()` and `handle_message_gone()` are the two helpers for that, next to
+  `answer_callback_without_message()`.
+
+Not changed:
+- A message that is there: the error is shown on it as before, the same text and the same keyboard (checked in
+  a group and in a private chat), and "No" on a challenge that is there says it was rejected as before.
+- A game that fails to start because its message is gone is still ended and both players are refunded, as
+  before (that code runs before the error leaves); only the report is gone.
+- What happens to the jobs and the background tasks: they already took this error as expected.
+- If you would rather the player see nothing at all instead of the alert, it is one argument
+  (`answer_callback=True`) in two places of `manage_after_db()`.
+
+### 13. Language conflicts: a message was written in the language of the player who caused it, not of the chat it goes to (Nov 7 and 8)
+
+The report: a group that set Persian, a player whose private chat with the bot is English plays a challenge
+and wins it in the group, and the challenge message in the group is edited in English instead of Persian;
+a captain / first mate whose private chat is English gets a join request from a player whose language is
+Persian, and the request they get is in Persian; "these are just examples, there are many more places".
+
+What "right" means here (the rule I applied everywhere): **a message in a group is in the language of the
+group, whoever caused it; a message in a private chat is in the language of the player it is sent to,
+whoever caused it.**
+
+How the languages work: every update is handled in a task of its own, the handler sets the language of that
+task (the player's, then the group's when it came from a group), and every `phrases.X` is read in the
+language of the task at the moment it is used. So a text comes out in the wrong language when it is built in
+the task of somebody else (one player's action writing to the group or to another player), when it is built
+once and sent to several chats, or when it is built when the file is imported (always English).
+
+How I looked for them: not by reading alone. A checker puts an invisible mark on every phrase with the
+language it was written in, and compares every message the bot would send (text, caption and every button)
+with the language stored for the chat it goes to (the player's for a private chat, the group's for a group).
+Then I drove the bot through its own handlers, with players and groups of different languages: `/start` and
+every button of every message it sends (a button on a message sent to another player is pressed by that
+player), the group commands and every button, and every scheduled job once. Two runs, with the languages
+swapped. On the previous delivery that found 1,744 messages in 41 places in the wrong language; the 26
+existing test suites run with random languages found 52 more.
+
+What was wrong, and is now fixed:
+- **The Back, Yes and No buttons were English in every chat that is not English**
+  (`message_service.py`: `get_back_button()` and `get_yes_no_keyboard()`). Their default texts were default
+  arguments, which Python evaluates once, when the file is imported, in English. Every screen that builds one
+  of these buttons without a text of its own (nearly all of them) showed "Back" / "Yes" / "No" in English
+  in a Persian chat. This was by far the most frequent. They are read when the button is built now.
+- **The global challenge - your first example** (`screen_game_global_start_challenger.py`,
+  `screen_game_global_start_opponent.py`). When the challenger starts a challenge as global (a button of the
+  group message, answered in his private chat) and when another player accepts it (private chat too), the
+  bot edits the message of the challenge in the group - and it wrote it in the language of the player in the
+  private chat, buttons included (Accept / Play / Delete). It is now in the language of the group. In the
+  accept screen the same text was also used to edit the opponent's own message of a guess game: that one is
+  now in the opponent's language and the group's in the group's.
+- **Guess games played from a group** (`screen_game_gol.py`, `screen_game_pr.py`,
+  `screen_game_shambles_ww.py`, `game_service.py`). The first message of Guess or Life, Punk Records and
+  Who's Who was built once in the language of the player who pressed the button and sent to both players:
+  each player gets it in his own language now. The "go to the game message" button of the result messages was
+  built once, in the language of the winner, and given to the loser too: one each now. The message in the group
+  at the end of a text based game is in the language of the group.
+- **Predictions** (`group_service.py`, `prediction_service.py`,
+  `screen_prediction_detail_send_to_group_chat.py`). A prediction sent to the groups, "bets are closed", the
+  results, the removal of the bets, and the refresh of the message after a bet were written once, in the
+  language of whoever caused it (a player in a private chat, or English for the jobs), and sent to every
+  group. Each group gets them in its own language now, button included.
+  `broadcast_to_chats_with_feature_enabled()` accepts a function that builds the text (and the keyboard) once
+  per language. The button of the prediction sent to a group by its owner was in the owner's language.
+- **A notification sent in the middle of a handler** (`notification_service.py`: the one for a message
+  deleted because the player is arrested, muted or in the wrong location). It changed the language of the
+  handler to the one of the player and left it there, so what the handler wrote next went out in his language.
+  It is put back.
+- **`using_language()`** (`language_service.py`): sets the language for a block and puts the previous one back
+  when it is left, even when the block fails. All of the above use it. The two places that did the same by
+  hand - the join request and the Davy Back Fight request to a captain (`screen_crew_search_detail_join.py`,
+  `screen_crew_davy_back_fight_request.py`) - use it too: they set the captain's language, sent, and restored
+  it, which any error other than a Telegram one in between would have skipped. What they send is unchanged.
+
+**Your second example, the join request: I could not reproduce it.** I tried every way a captain or a first
+mate is asked: in private chat, the request to the captain from the crew search (manual and automatic
+acceptance, through the real buttons: Join, the confirmation, the captain's Accept) and the same for a Davy
+Back Fight; in a group, `/join` in reply to a member, and the first mate's Accept. With an English captain and
+first mate and a Persian player the request in private chat reaches the captain in English, and the one in a
+group is written in the language of the group, whoever asks and whoever has to accept. That is the same on the
+previous delivery (that part of the code was already there in the version you uploaded), so it is not
+something these changes fixed. What I did find in that flow on the previous delivery is that the player who
+asks saw the confirmation and the answer with English Yes / Back buttons in a Persian chat (the first item).
+If what you saw is the request in the group: it is the group's message, so it follows the language of the
+group, not the private language of the people who have to press it (the same rule as the challenge message).
+If you want the captain and the first mate to also get it in private, in their own language, that is a new
+message, tell me. If it is something else, tell me which message and where it was, and I will trace it.
+
+Not changed:
+- Texts that are not phrases stay as they are: the data from the wiki (names, affiliations, descriptions) is
+  English in every language, error texts written directly in the code (like "Could not get the board, try
+  again"), and the "Posted by" line of the Reddit pictures.
+- A message of a group is in the language of the group even when the person it is meant for chose another
+  for the private chat; there is only one language per message.
+- A text that a player is shown in his own handler (an alert, the answer to his own button) is in his language,
+  as before.
+
+### On verification
+
+New test files, all driven through the real functions and screens on in-memory SQLite with the
+project's real tables; only the Telegram edge, the dice, the clock and the sleeps are replaced.
+Checks that fail on the previous delivery / total checks, and all of them pass on this version:
+`test_round3_ww.py` 18 / 62 (including the `'dict'` error and the loser's message in the right
+language); `test_round3_tax.py` 26 / 70; `test_round3_accept.py` 62 / 295 (two accepts at the same
+time, a Cancel right after an accept, a failing start in the group and in private, a direct
+challenge); `test_round3_photo.py` 23 / 34 (through the real `send_bounty_poster()` and the real
+poster generator, with 3 s, lasting and 120 s flood waits, and a burst of players); `test_round3_smile.py`
+5 / 14 (30,000 Smiles: 275 had 100% before); `test_round3_telegram_errors.py` 50 / 100 (every
+Telethon server error class, Telethon's own `_call` driven with a sender that always answers an internal
+error, `/reward` and the Reddit job with Telegram failing, the job runner and the background tasks);
+`test_round3_start_race.py` 28 / 61 (the challenger's start against an Accept in both orders, the
+button pressed twice, a game failing to start before and after its board, the refund after the failure
+and by the inactivity timer, a failing save); `test_round3_pending_negative.py` 10 / 31 (the real
+`add_or_remove_bounty`, two real games ended by `end_game`, the real `reset_bounty`);
+`test_round3_poster_name.py` 20 / 37 (through the real `get_bounty_poster()` and poster generator, then
+every character of the first three Unicode planes against the previous delivery, and the `•` unchanged);
+`test_round3_poster_native_gaps.py` 25 / 43 (through the real `get_bounty_poster()` and poster generator
+with the name you sent: its poster is pixel for pixel the poster of the same name with plain capitals, and
+tesseract reads MINATO on it; what is drawn with which font for 24 names; every character of the first
+three Unicode planes in the middle of a Latin word and at the end of an Arabic and of a Devanagari name
+(below U+3000 all of them, above it one in 13), against the previous delivery and against the font
+files; 135 native-script names compared pixel for pixel with the previous delivery; 240 names drawn on 8
+threads at once; the font check failing); `test_round3_gone_message.py` 10 / 28 (the real chain from
+`manage()` through the group chat manager and the real screen of the "No" button, with a Telegram that
+answers "Message to edit not found" for the deleted messages: the report as it came, the game still there,
+an item that is not found, a screen whose own edit finds the message gone, a button of the private chat,
+what must not change - the error on a message that is there, the caption fallback, every other BadRequest -
+and the helpers); `test_round3_language.py` 39 / 148 (every phrase marked with the language it was written
+in and every message checked against the language of the chat it goes to, with explicit languages: a global
+challenge of a Persian group between English players - the challenger starting it, the opponent accepting
+it, a Who's Who won in private chat by the English player -, a challenge won in private chat by one player
+and lost by the other with a different language, the first message of the three guess games, a prediction
+sent to a Persian and an English group and its refresh and "bets are closed" from a private chat and from a
+job, a prediction sent to a group by its owner, the join request in private chat and in a group with an
+English captain and first mate and a Persian player - through the real buttons -, the Davy Back Fight request,
+the default Yes / No / Back buttons, and a notification sent in the middle of a handler). The crawl above
+on this version: 0 of 2,772 checked messages in the wrong language (`/start` and every button, the group
+commands and every button, and every job), in both runs; and the 26 suites with random
+languages: the 52 messages are down to 2 kinds, both of them the test's own doing (a test that calls a screen
+without setting the language the handler would have set, and a test that builds an error in English before
+sending it into a Persian group).
+The 15 older suites, `test_anon_admin.py` and the tests of this round above give the same results as before (the
+Crew disband suite was written for an older version of that function and fails on both; one check of
+`test_update_describe.py` that expected the clamp now expects the negative value). **What I could not
+verify:** the real Telegram - why it
+answered with internal errors, whether the `/reward` picture or the Reddit ones are what it didn't like,
+how long its flood waits really are and whether 5 seconds is the right point to stop waiting (one
+constant) - only that the bot copes when it does; and what the live database holds (see the SQL in 5
+for Smiles that already exist; for 9, which players have a pending bounty that is out of step and how
+often a release is bigger than what is held - the new warning in the log will show it; for 10, the
+exact decoration characters of the name in your screenshot; for 11, that the name in your Telegram
+profile is exactly the text you sent me - I rendered it from that text; for 12, which chat error was being
+shown on the message that was gone and why the message was gone: the report doesn't say, so what I checked is
+that whatever the error and whatever deleted the message, the bot no longer reports it; for 13, which message
+of a crew join request you saw in Persian - I could not make one appear, in private chat or in a group, with
+the code as it is - and, as everywhere here, the real Telegram: the tests and the crawl check the language of
+what the bot hands to Telegram, not what Telegram shows).
+
+## Round 4 (Nov 9): the difficulty of a challenge now follows the stake of each player, also in a global challenge (`/challenge 26m` in the private chat was Easy)
+
+The rule you gave: the challenger challenging up to 25m (25,000,000) is **easy**, more than 25m and up to
+100m (100,000,000) is **medium**, more than 100m is **hard**; it has to hold in Shambles, Who's Who, Guess or
+Life and Punk Records, in global and in non global challenges. Then, after the first look: "I just did
+`/challenge 26m` in the bot's private chat, selected Guess or Life and it showed Easy, but above 25m and
+below 100,000,001 it should be Medium".
+
+### What was wrong
+
+Every game takes its difficulty from one place, `Game.get_difficulty()` (the "Difficulty:" line of the text,
+the size of the Shambles grid, the character of Who's Who and of Punk Records, the word of Guess or Life -
+nothing else in the code reads the amount). It compared `game.wager` with two limits, `GAME_MAX_TOTAL_WAGER_EASY`
+(50,000,000) and `GAME_MAX_TOTAL_WAGER_MEDIUM` (200,000,000): limits of the **total** wager, the money of
+both players, which is 25m and 100m for each player, so your rule exactly.
+
+But `game.wager` is the total only after the opponent has paid. Until then it is the stake of one player: a
+challenge waiting for its opponent, and a **global challenge**, which the challenger plays before there is an
+opponent (everything done in the private chat is global). So in a global challenge the stake of the
+challenger was compared with the limits of the total, as if the other player had put in nothing:
+
+| stake of each player | the rule | global challenge before this change | non global |
+|---|---|---|---|
+| up to 25,000,000 | Easy | Easy | Easy |
+| 25,000,001 to 50,000,000 | **Medium** | **Easy** | Medium |
+| 50,000,001 to 100,000,000 | Medium | Medium | Medium |
+| 100,000,001 to 200,000,000 | **Hard** | **Medium** | Hard |
+| more than 200,000,000 | Hard | Hard | Hard |
+
+It was not only the text. The board of a global challenge is built when the challenger starts it and is the
+same one for both players, so the challenger's stake decided the board that both of them played (an Easy
+word, character or grid for a 26m challenge). And when another player accepted, the wager became the total,
+the text started saying Medium, and the board stayed Easy: the text and the game did not agree. The same
+numbers were wrong in the four games, and the same since the original PTB code (the PTB code has the same
+two lines). Non global challenges were already right: the opponent has paid before the board is built.
+
+### The fix (`src/model/Game.py`, one method added, one changed)
+
+`Game.get_total_wager()` says what both players have put in: the wager doubled while the opponent has not
+paid (no opponent yet, or the status says no wager was collected, which is also the case of a challenge
+to a chosen player that was not accepted yet), the wager as it is afterwards. `get_difficulty()` uses it. So
+the difficulty is the one of the stake of each player at every moment of the game, before and after the
+opponent joins, and the text always agrees with the board.
+
+The limits are still the two variables `GAME_MAX_TOTAL_WAGER_EASY` and `GAME_MAX_TOTAL_WAGER_MEDIUM`; with
+their defaults (50,000,000 and 200,000,000, twice 25m and 100m) it is your rule to the unit: 25,000,000 is
+Easy, 25,000,001 is Medium, 100,000,000 is Medium, 100,000,001 is Hard. If you set either variable on the
+server to another number, the rule follows that number, not the one above (I can't see the server's
+variables).
+
+Not changed: the wager the text shows is still what the winner takes (both stakes once the opponent has
+joined, the stake of the challenger before: a 26m global challenge says 26,000,000 and, once accepted,
+52,000,000); and a global challenge that was started before this version and has not been accepted yet keeps
+the board it was built with (the old rule) while its text now shows the new difficulty, until it is accepted
+or it expires.
+
+### Verification (`test_round4_difficulty.py`, 98 checks; 33 fail on the previous delivery, all pass now)
+
+Driven through the real chain (`manage()`, the group and private chat managers, the real screens of the
+Accept button, "Start as global", the opponent's Accept and the selection of the game, the real building of
+each board from the bundled wiki files, real peewee models on SQLite); only Telegram, the download of the
+Who's Who picture and the part of the game that runs for minutes after the board exists are replaced:
+- every game (Who's Who, Punk Records, Shambles, Guess or Life) x 10 stakes (5m, 25m, 25,000,001, 30m, 50m,
+  100m, 100,000,001, 150m, 200m, 250m) x four ways of making a challenge (open challenge accepted in a
+  group, challenge to a chosen player, global from a group, global from the private chat): the difficulty the
+  board was really built with (the character's difficulty, the grid size, the number of different letters of
+  the word), the "Difficulty:" of the game's text, and every "Difficulty:" sent to Telegram, compared with
+  the rule written separately in the test. On the previous delivery 20 of these checks fail, all of them
+  in the two kinds of global challenge, in every game, and only at the six stakes that are in the two ranges
+  of the table (25,000,001, 30m, 50m, 100,000,001, 150m, 200m): the board was wrong both when the challenger
+  started the game and after the opponent had accepted (it is never rebuilt), and the text was wrong until
+  the opponent accepted. The two non global kinds pass on the previous delivery as well.
+- `Game.get_difficulty()` on 272 rows (17 stakes x 8 statuses x with and without opponent, the wager stored
+  as the game stores it in each state): 70 wrong before (all of them rows where the wager is one stake), all
+  right now.
+- the case you reported, typed as you did (`/challenge 26m` in the private chat, then the Guess or Life
+  button of the list the bot sends): Easy and an Easy word before, Medium now, and still Medium after another
+  player accepts; also 25m (Easy), 25,000,001 (Medium), 100m, `0.1b` (Medium), 101m and 100,000,001 (Hard),
+  500m (Hard).
+- the amounts `25m`, `25,000,000`, `100m`, `0.1b`, `0.025b`, `1.5b`... become exactly those numbers.
+
+The 16 older suites, the 10 tests of round 3 and the language test of the previous delivery give the same
+results as before. **What I could not verify:** the real Telegram and the live database - the tests check
+what the bot builds and sends, with the project's word and character files; and the value of
+`GAME_MAX_TOTAL_WAGER_EASY` / `GAME_MAX_TOTAL_WAGER_MEDIUM` on your server (the sentence above).
+
+## Round 5 (Nov 10): a global Rock Paper Scissors / Russian Roulette ended with "This game has ended" when the second player was slower than the first one
+
+What you reported, only for **global** challenges (the non global ones were fine): Player A starts a Rock
+Paper Scissors or Russian Roulette challenge in the bot's private chat and finishes his turn; Player B
+accepts it in his private chat; when B makes his move (a choice, a chamber) the bot sometimes says "This game
+has ended". The logs then show B as the loser and A as the winner, the challenge message is not updated, the
+chamber is not revealed (bullet or not) and A gets no notification. It did not happen every time. You never
+let the minute of the automatic move pass. You saw it when B was about to win, and also when A had 3/7 points
+and B was about to get his first point. Then you found it yourself: it happens when the second player takes
+longer than the first player took.
+
+### What was wrong
+
+The four guess games (Shambles, Who's Who, Guess or Life, Punk Records) are played against the clock: when the
+challenger has finished, the opponent has as much time as the challenger took, and if he is still playing
+when it runs out the challenger wins. That limit is started in two places. When the challenger finishes
+(`end_global_game_player`) it is started for the guess games only. When the opponent presses Accept
+(`dispatch_game`) it was started for **every** type of game, and the two functions of the limit
+(`timeout_opponent_guess_game`, `enqueue_timeout_opponent_guess_game`) did not look at the type either. So in
+Rock Paper Scissors and Russian Roulette the Accept of B started a timer of "the time A took", where A's time
+is from the start of his game to his last move: one tap in Rock Paper Scissors, all the shots up to the bullet
+in Russian Roulette.
+
+When it ran out, the game was ended in the database as a win of the challenger and nothing else happened:
+the pot went to A (B lost his stake), and nothing was sent - no change of B's message, no reveal, and no
+notification for A (the outcome notification of that path is only sent for the guess games). B's next tap
+then met a finished game: "This game has ended". On the previous delivery, in my test (A took 2 seconds, B
+had not moved 3 seconds after accepting), the game was already a win of A: A +10,000,000, B -10,000,000, and
+no message to anybody.
+
+That is why it was not every time, and why it looked as if it depended on B being about to win. In Rock Paper
+Scissors B has to tap within the seconds A needed for his one tap. In Russian Roulette B has to do all his
+shots in the time A needed for his, and to win he needs more safe chambers than A, so when he is about to win
+he is almost always slower than A. It also hits B's first shot when A was fast (your second example). It has
+nothing to do with the move itself or with the automatic move of one minute. It is the same in the original
+PTB code (`dispatch_game` has the same call there; `restart_hint_thread_if_down`, called right after it,
+already skips the games that are not guess games).
+
+### The fix (`src/service/game_service.py`, `src/chat/common/screens/screen_game_manage.py`)
+
+- `timeout_opponent_guess_game` returns False and `enqueue_timeout_opponent_guess_game` returns at once for a
+  game that is not a guess game;
+- `dispatch_game` does not start the limit for it any more (the repeated `if game.is_opponent(user)` inside
+  the condition is gone).
+
+Now Rock Paper Scissors is decided by the two choices and Russian Roulette by the points, with no timer, as you
+said. The guess games keep their rule exactly as it was. What is left for a player who goes away is what was
+already there and is not changed: after one minute without a choice the worst move is made automatically
+(`GAME_TURN_AUTO_MOVE_TIME_SECONDS`), and the job that ends the inactive games.
+
+### Games that this bug had already ended
+
+They stay as they are: A got the pot and B lost his stake, without a message. If you want to look at them
+(whether to give anything back is your decision), these are the global Rock Paper Scissors / Russian Roulette
+games that A won and in which B never finished his turn - which is what the time limit left behind, a normal
+loss of B always records the end of his turn:
+
+```sql
+SELECT id, challenger_id, opponent_id, type, wager, global_opponent_start_date
+FROM game
+WHERE type IN (1, 2) AND status = 1 AND opponent_id IS NOT NULL
+  AND global_challenger_start_date IS NOT NULL AND global_opponent_end_date IS NULL;
+```
+
+(`type` 1 = Rock Paper Scissors, 2 = Russian Roulette; `status` 1 = won by the challenger; `wager` is the pot of
+both players, so B lost half of it.) In the test database it finds exactly the games the time limit ended and
+none of the games B lost with a move. **I could not run it on your database**: the column names are those of
+the model, nothing more.
+
+### Verification (`test_round5_global_rps_rr.py`, 82 checks; 42 fail on the previous delivery, all pass now)
+
+The real chain of round 4 (`manage()`, the private chat manager, the real screens of the game selection, the
+challenger's start, the opponent's Accept, Rock Paper Scissors and Russian Roulette, real peewee models on
+SQLite) with the **real timers** (real seconds); only Telegram is replaced. A takes 2 seconds, B moves 0.5
+seconds after accepting (inside A's time) or 3 seconds after (after it):
+- Rock Paper Scissors: B faster and wins; B slower and wins, loses, draws; A very fast (under one second); the
+  challenge started in a group with "Start as global"; B accepts and does nothing for 3.5 seconds (the game
+  must stay in progress).
+- Russian Roulette: your second example (A has 3/7, B's first shot comes after A's time); B wins 3 to 2 with
+  the last shot after A's time; B shoots the bullet after A's time; a draw; B quick; B does nothing.
+- For every game that ends: the right result, B is not told "This game has ended", B sees what he chose or
+  the chamber ("You've survived another round" / "You've died"), B's message shows the result, A gets exactly
+  one notification, nothing fails.
+- On the previous delivery everything with a slow B fails in the way you describe (the game is a win of A,
+  B's tap is answered "This game has ended", no change of the message, no notification); with a quick B it
+  passes. Now all pass. The four guess games are in the same test: B still has time while A's time has not
+  run out, and A wins on time after it, with A notified - unchanged.
+
+The 16 older suites, the 10 tests of round 3, the language test and the difficulty test of the previous
+delivery give the same results as before (only the old `test_crew_disband` fails, as before).
+**What I could not verify:** the real Telegram and your database (the tests check what the bot saves and sends,
+and use short times - A = 2 seconds - with the real timers). A global Rock Paper Scissors / Russian Roulette
+that is in progress when you update does not keep its timer: the timers live in the bot's memory and are gone
+when it restarts.
+
+## Round 6 (Nov 11): button colours on the group settings, the language screens, the crew screen and the crew members
+
+What you asked (Telegram's button colours: success = green, danger = red, primary = blue, "colourless" = none):
+
+- Group `/settings` > Features: an enabled feature green, a disabled feature red. The 📌 button next to a
+  pinnable feature: green when the pin is enabled, red when it is not.
+- Group `/settings` > Auto delete: the selected button green (e.g. "Never" when that is the setting), the others
+  colourless.
+- Language: the selected language green, the others colourless.
+- Crew: Members blue, Power-up green, Modify blue, Search green. Davy Back Fight stays red and Back stays blue.
+- Crew > Members (the numbers): MVP crew members green; players inactive for more than 2 days red; a conscripted
+  member red; an active member who is not MVP blue.
+
+### How the colour of a button is decided
+
+`Keyboard(..., style=ButtonStyle.X)` sets it. Without `style`, `Keyboard` guesses it from the **text** of the
+button (`src/utils/button_style_utils.py`: words such as Fight, Plunder, Close are red, Back is blue, Yes and
+Accept are green). That is why, before this change, the features "Fight" and "Plunder" were red even when they
+were enabled: nobody had given the feature buttons a colour, so their names decided. Now the state decides.
+"Colourless" is `style=None` (= guess from the text), which is no colour for the texts of these screens (Never,
+1 ... 360, English, فارسی); the test checks it in both languages.
+
+### The change
+
+- `src/chat/group/screens/screen_settings_features.py`: the feature button is green when the feature is enabled
+  and red when it is disabled; the pin button is green when the pin is enabled and red when it is not.
+- `src/service/list_service.py`, `src/chat/group/screens/screen_settings_auto_delete.py`: `get_options_keyboard`
+  has a new optional `current_selected_style`. It is empty by default, so the Davy Back Fight request screen,
+  which uses the same function, is exactly as before. The auto delete screen passes green; the "Never" button
+  (built in the screen) is green when it is the setting.
+- `src/chat/group/screens/screen_settings_language.py`, `src/chat/private/screens/screen_settings_language.py`:
+  the selected language is green. You showed the group screen; the language screen of the private chat is the
+  same screen, so it follows the same rule.
+- `src/chat/private/screens/screen_crew.py`: Members blue, Power-up green, Modify blue, Search green. Davy Back
+  Fight and Back are not touched (red and blue, as before). "Leave" (members who are not the captain) and
+  "Create" (players without a crew) were not in your list and stay colourless. Search is green also for a
+  player without a crew (it is the same button).
+- `src/chat/private/screens/screen_crew_member.py`: the number buttons. `CrewMemberListPage` now has
+  `get_item_button_style()` (the hook that the list screens already had for the Log pages): red when the member
+  is a conscript or is inactive, else green when the member has the Crew MVP bonus, else blue.
+
+### Decisions on what your list did not say
+
+- **"MVP" is the bot's own rule** (`has_crew_mvp_bonus()`, the same one the member's detail shows as MVP Yes/No):
+  a bounty above the crew's average and no bounty gain limitation. A member who is above the average but whose
+  bounty gain is limited is not an MVP, so he is blue.
+- **A member who is both red and green** (an inactive MVP, a conscripted MVP) is **red**: the point of the red
+  is to see who is inactive or conscripted, and a high bounty is the usual reason for an MVP to be green. If you
+  prefer green to win, swap the two checks in `get_item_button_style` (4 lines).
+- **"Inactive for more than 2 days"**: the member's last activity (`last_system_interaction_date`, the date that
+  the detail screen shows) is older than 2 days (`CREW_MEMBER_INACTIVE_AFTER_DAYS` at the top of the file), or
+  there is no date at all. No date counts as inactive because that is how the bot itself reads it
+  (`get_active_interactive_users` does not return a player without a date). The player who is looking at the
+  list counts as active: he is using the bot at that very moment, while his own date is saved only after the
+  screen is built and could still be from his previous visit.
+- The numbers of the second page and later get their colours like the first one (tested with 12 members).
+
+### Tested
+
+`test_round6_button_colours.py` (not delivered), through the real chain (`manage()`, the group and private chat
+managers, the real screens, real peewee models on SQLite): every button of the message that the screen sends is
+read twice - the compat button that goes to the Telegram layer and the Telethon button that
+`src/tg_compat/_keyboard.py` builds from it - and both must say the same.
+- Features: a new group (all enabled), then Challenge, Fight and Plunder disabled with the real buttons, Fight
+  enabled again; both pin buttons switched on and off. After every press the whole keyboard is checked (the
+  oracle is the ✅ / ☑ and the 🔘 that the player sees): enabled green, disabled red, pin on green, pin off red.
+  "Fight" and "Plunder" are green when enabled and red when disabled.
+- Auto delete: each of the 10 settings in English and in Persian (one green, nine colourless), and pressing
+  another option moves the green. `get_options_keyboard` without the new argument: no colour at all.
+- Language: both languages selected in turn, in the group and in the private chat; pressing the other language
+  moves the green.
+- Crew: captain, first mate, conscript and a player without a crew, in English and in Persian, and reached from
+  /start (Back blue, Davy Back Fight red, Leave and Create unchanged).
+- Members: a crew of 12 with every case (MVP active, MVP inactive, MVP conscript, conscript, inactive 3 days,
+  last seen 1 day 23 h 55 min ago and 2 days 5 min ago, no date at all, the looking player inactive, second
+  page), seen by the captain and by the first mate; a member above the average whose bounty gain is limited.
+- On the previous delivery 99 of its 245 checks fail (no colour on any of the five screens; "Fight" and
+  "Plunder" red when enabled); now all pass.
+
+The 16 older suites, the 10 tests of round 3, the language test, the difficulty test and the Rock Paper
+Scissors / Russian Roulette test of the previous delivery give the same results as before (only the old
+`test_crew_disband` fails, as before).
+**What I could not verify:** how the colours look in your Telegram app. They reach Telegram through the same
+`_with_style` as the colours that were already in the bot; if the Telethon of the server does not know button
+colours it logs a warning and sends the buttons without colour, as it always did.
+
+## Round 7 (Nov 11): a stylised name shows as the name it spells on the poster (`$ÂИʖĪ` is SANJI; it showed "A I I")
+
+What you asked: the player called `$ÂИʖĪ` has to show **SANJI** on the bounty poster (your screenshot showed
+"A I I").
+
+### Why it said "A I I"
+
+The poster font has only Latin letters, so a name is turned into Latin letters, one character at a time, before it
+is drawn. For this name: `$` is a symbol, and symbols are ignored (round 3); `Â` becomes A; `И` is the Russian
+letter I, so it becomes I; `ʖ` (a phonetic symbol, "inverted glottal stop") has no Latin letter, so it is dropped;
+`Ī` becomes I. What is left is A, I, I. The name is written with look-alikes: `$` is an S, `И` is a mirrored N and
+`ʖ` is a J.
+
+### The change (only `src/service/bounty_poster_service.py`)
+
+- `STYLISED_LETTER_CHAR_MAP`: `$` is S, `И` is N, `и` is n, `ʖ` is J. It sits next to
+  `FANCY_FONT_LOOKALIKE_CHAR_MAP`, which is applied to every name; this one is applied only inside names written
+  with Latin letters (next section). To support another look-alike that you see, add one line to it.
+- `_read_stylised_letters(name)` applies it. `get_bounty_poster_name` calls it first, so every poster made through
+  it gets it, also the fallback poster. `_build_mixed_script_name_component` calls it too, for the names that have
+  Arabic or Devanagari letters (the native-script code draws them): `$ÂИʖĪ سیب` is now drawn as `SÂNJĪ سیب`, where
+  it was `$ÂИĪ سیب`. The accents stay there, as for every other name on that path, because that path draws the
+  letters its font has as they are.
+
+### When a character is read as a letter
+
+Each of the four has a real use of its own: `$` is a price (`$100`), `И` is the Russian letter I (`Иван` is Ivan)
+and `ʖ` is the nose of the ( ͡° ͜ʖ ͡°) face. So they are read as S, N, J only inside a *run of letters* (a word, or
+the part of it between symbols, digits and spaces) that has at least one Latin letter in it. Anything else is as it
+was:
+
+| name | before | now |
+|---|---|---|
+| `$ÂИʖĪ` | AII | **SANJI** |
+| `Ca$h`, `$hadow`, `Bo$$` | CAH, HADOW, BO | CASH, SHADOW, BOSS |
+| `ИARUTO`, `KAИEKI` | IARUTO, KAIEKI | NARUTO, KANEKI |
+| `Иван Иванов`, `Dmitri Иванов`, `Иван_Ivanov` | IVAN IVANOV, DMITRI IVANOV, IVANIVANOV | the same |
+| `$100`, `Zoro $ Luffy`, `Zoro( ͡° ͜ʖ ͡°)` | 100, ZORO LUFFY, ZORO | the same |
+| `$Zoro$`, `$$Zoro$$`, `$ Zoro $` | ZORO | the same |
+
+### Decisions on what your request did not say
+
+- **A `$` at the end of a word is an S too**: `Pirate$` is now PIRATES (it was PIRATE), `Rich$` is RICHS. If you
+  would rather ignore a `$` at the end of a word, say so (it is a two-line change).
+- **A name wrapped in `$` on both sides is decorated with it**, like with hearts or stars, so those two are ignored
+  as before (`$Zoro$` is ZORO). Consequence: `$ÂИʖĪ$` would be ANJI, not SANJI.
+- **A Russian word with a Latin letter in the same word** (`Иgor`) reads the И as N. Words that are only Cyrillic,
+  or that are next to a Latin word (`Иван Ivanov`, `Иван_Ivanov`), are as before.
+- **Not added:** other look-alikes (for example `Я` for R). You reported these; one line each when you see another.
+
+### Tested
+
+`test_round7_poster_sanji.py` (not delivered), through the real `get_bounty_poster()` and the real poster generator
+(only the Telegram profile photo is replaced): 80 checks; on the previous delivery 35 of them fail, now all pass.
+- The poster says SANJI for `$ÂИʖĪ`: alone, with hearts or stars around it, written with combining accents, in lower
+  case, with a last name, split over the first and the last name, and in a long name (bullets as for "Monkey D.
+  Sanji"). Other stylised names: `$ANJI`, `Sanʖi`, `SaИji`, `ИARUTO`, `Ca$h`, `Bo$$` ...
+- 217 Russian and Ukrainian names (as written, in capitals and in small letters), the prices, the face and the `$`
+  decorations: the same as before.
+- Every Unicode character (198,623 of them) on its own gives exactly what it gave; in the middle of a Latin word
+  (`Ab?cD`) only `$`, `И`, `и` and `ʖ` change, and into S, N, n, J.
+- 140,000 random names: with no Latin letter, or with Latin letters but none of the four, they are unchanged; with
+  both, only the four characters change, one for one.
+- Arabic and Devanagari names, compared pixel for pixel: `$ÂИʖĪ سیب` is drawn as `SÂNJĪ سیب`; `سیب $100`,
+  `سیب Иван`, `سیب ♡ FARZIN` and 10 more are drawn exactly as before; the whole poster too; and when the native-script
+  drawing fails, the fallback poster says SANJI.
+- I rendered the real posters before and after and looked at them: before "A I I", now SANJI, the tail of the J is
+  complete; the posters of `Иван Иванов`, `$Zoro$` and `Zoro( ͡° ͜ʖ ͡°)` are the same pictures, byte for byte.
+
+The two poster tests of round 3, the 16 older suites and the tests of rounds 3 to 6 give the same results as before
+(only the old `test_crew_disband` fails, as before).
+**What I could not verify:** the poster on your server and in Telegram (here it is made with the same poster library
+and fonts, with "portrait not available" instead of the profile photo), and the real account: I worked from the name
+as it is in your message. Its characters give exactly the "A I I" of your screenshot, which says they are the same.
+
+## Round 8 (Nov 12, corrected Nov 14): "Logs > Global Leaderboard Ranks" said "You are not authorized to view this item" to a former Legendary Pirate who is an Admiral now
+
+**This section replaces the one of the previous delivery, which was wrong.** I had added Admiral and Rookie to the
+log (their lines were listed, counted, and Rookie was the lowest rank in "Max rank"). You told me that the log is
+only for ranks that appear in the leaderboard, and that an Admiral or a Rookie only has to be able to read the ranks
+he had *before* he became one. Nothing of the previous change is left in the code: the Admiral and Rookie groups
+of the log's legend and the `CASE` ordering in `LeaderboardUser.get_max_rank_attained` are gone.
+
+What you asked: you were a Legendary Pirate and are an Admiral now, and since then the Global Leaderboard Ranks log
+says "You are not authorized to view this item". An Admiral has to be able to see his previous global leaderboard
+ranks, even though he cannot appear in the leaderboard any more.
+
+### Why it refused
+
+The list has one line for each global leaderboard you were in. For every line it first finds out which rank group the
+line belongs to (the groups behind the "Only Pirate King", "Only Emperor" ... buttons), and a line that belongs to
+none of them is answered with "You are not authorized to view this item". The check is made for every line of the
+list, so one such line is enough to refuse the whole list, also the lines that are fine.
+
+The log knows six groups: Pirate King, Emperor, First Mate, Supernova, Warlord and Legendary Pirate. The bot itself
+writes a line that is none of them: when a Legendary Pirate or a Warlord loses the status (revoked through TgRest,
+or its time ended, `reset_expired_special_rank_for_user`), his line in the *current* global leaderboard is turned into
+**Rookie** at once, instead of waiting for the next leaderboard. For a Legendary Pirate who is made an Admiral and
+whose status is revoked, the newest line becomes Rookie, and from then on the whole list refused. So it is not really
+that Admirals are not in the leaderboard: it is that line. A Warlord whose term ended was refused the same way. The
+original bot has the same six groups, so this does not come from the migration.
+
+### The change
+
+- `src/model/enums/Log.py`, `LeaderboardRankLog`: `LEADERBOARD_RANK_INDEXES` lists the six ranks that appear in the
+  global leaderboard. `get_items()` only takes the lines with one of those ranks, so a Rookie or an Admiral line is
+  not listed, not counted ("Total appearances" is the number of lines listed), and cannot refuse anything. The list
+  has the lines the player had as Pirate King, Emperor, First Mate, Supernova, Warlord and Legendary Pirate, whatever
+  he is now. A player who has only Rookie / Admiral lines gets the empty list and no Stats button (the Stats button
+  is only there when the list has a line).
+- `src/model/LeaderboardUser.py`: `get_max_rank_attained()` and `get_max_bounty_attained()` take an optional list of
+  ranks, and the Stats page passes the same six, so "Max rank" and "Max bounty" are about the lines of the list.
+  Without the argument they are exactly as in the original.
+
+### Decisions on what your request did not say
+
+- **The week in which a status ended is not in the log.** The line that the bot turned into Rookie is a Rookie line,
+  so it is not listed, and that week is missing from the history (the weeks before it, as Legendary Pirate or
+  Warlord, are there). The bot overwrites the rank of that line, so I cannot tell afterwards what it was. If you want
+  that week to stay as Legendary Pirate / Warlord in the log, the bot has to remember the old rank when it turns the
+  line into Rookie (a new column): say so.
+- **"Max rank" is as before:** the lowest stored rank number wins, so the order is Pirate King, Emperor, First Mate,
+  Supernova, Legendary Pirate, Warlord (also in the original bot).
+- **The Stats page still has no line for Legendary Pirate** (only "Total appearances" counts it). As in the original.
+
+### Tested
+
+`test_round8_leaderboard_log.py` (not delivered), through the real handlers and log screens and the real models and
+tables (in-memory SQLite; only Telegram is replaced), 26 checks. Players whose history is made the way the bot makes
+it (the Rookie line comes from the real `reset_expired_special_rank_for_user`): a former Legendary Pirate who is an
+Admiral, a Warlord whose term ended, a regular player with Rookie and Admiral lines only, and a player with no line.
+They press Global Leaderboard Ranks, every numbered line, Stats and every "Only ..." button: the list opens, there is
+no Rookie or Admiral line in it, every line opens with its week and rank, "Stats" gives a "Total appearances" that
+matches the list and a "Max rank" and "Max bounty" taken from the listed lines, and no error is reported. Run on the
+previous delivery (the wrong one) 10 of the 26 checks fail: it lists the Rookie and Admiral lines. Run on the one
+before it, the list answers "You are not authorized to view this item", which is your message, and the suite stops
+there.
+
+**What I could not verify:** your real database. I cannot see which ranks your lines have; I reproduced the way the
+bot makes the lines that the list refused (the Rookie that a lost status leaves). If the list still refuses after
+this, tell me what you see. Not run either: MySQL and PostgreSQL (the tests use SQLite with the same tables; the new
+condition is a plain `IN` list).
+
+## Round 9 (Nov 14): button colours, Pirate King for a Warlord / Legendary Pirate who lost the title, and the group settings that need the bot's rights
+
+What you asked, in the order of your message:
+
+1. A Warlord or a Legendary Pirate who appeared in the last leaderboard and lost the title before the next one can
+   become Pirate King directly, if the bounty is high enough, without being an Emperor first. For **one** upcoming
+   leaderboard: if he is not Pirate King or Emperor in it, he loses the privilege in the next one.
+2. Crew > Power-up: Level green, Abilities red; Level up green; Activate green.
+3. Davy Back Fight list: a fight the crew won green, a lost one red.
+4. Devil Fruit: Discard red, Shop green.
+5. Predictions: won green, lost red; "+ Create" green.
+6. Loans: a loan we gave green, a loan we got red, forgiven loans blue.
+7. New World Pirates log: green for the pirates who can become Pirate King in the upcoming leaderboard.
+8. Notification settings: Enable green, Disable red; and the three red category buttons (Davy Back Fight, Fight,
+   Plunder, in your screenshot) colourless like the others.
+9. The 📌 pin of the Leaderboard and Prediction features is turned on only if the bot can pin; if it cannot, the pin
+   stays red and a popup says that the bot is not an admin / has no permission.
+10. Auto delete: it is turned on in any case (a timer you pick is saved and green), and when the bot cannot delete
+    messages a notice says that it will only delete its own messages, not the messages that triggered it.
+
+### 1. Pirate King: a former Warlord / Legendary Pirate (`src/service/leaderboard_service.py`)
+
+**Before:** the Pirate King is the highest-bounty New World player among those who were Pirate King or Emperor in the
+previous leaderboard. A Warlord or a Legendary Pirate is not in the ranking while he holds the title (the leaderboard
+shows him as Warlord / Legendary Pirate), so when the title ended he was no Emperor and could not be Pirate King
+before he had been Emperor for one leaderboard.
+
+**Now:** `get_pirate_king_candidates()` is the list of the players who can become Pirate King in a leaderboard made
+at a given moment. In the **global** leaderboard it has, besides the Pirate King and the Emperors of the previous
+leaderboard, the Warlords and Legendary Pirates of the previous leaderboard who are not one any more at that moment
+(the term ended or was revoked). The usual requirements stay: New World, active, not arrested, not an Admiral,
+bounty above 0, and the Pirate King is still the highest bounty among the candidates.
+
+- **One leaderboard only, without any counter.** The next leaderboard is made from this one, where the player is
+  First Mate, Supernova... (what he ranked as). Unless he became Pirate King or Emperor, he is no candidate any more.
+  If he became Emperor he is one by the normal rule; if Pirate King, he is the "previous Pirate King".
+- **How the bot knows that he appeared as Warlord / Legendary Pirate:** the line of the previous leaderboard says
+  Warlord or Legendary Pirate, or Rookie (the line that `reset_expired_special_rank_for_user` leaves when the term
+  ended after the leaderboard was made; no other code writes a Rookie line into a leaderboard).
+- **A Warlord / Legendary Pirate whose term is still running when the leaderboard is made** is not a candidate (he is
+  shown as Warlord / Legendary Pirate, as before), also if he was Emperor before.
+- **Local (group) leaderboards are as before:** Warlords and Legendary Pirates exist only in the global one.
+- `Warlord.get_active()` / `get_active_user_ids()` and `LegendaryPirate.get_active()` / `get_active_user_ids()` have
+  an optional `at` (a moment). Without it they are exactly as before; with it they say who is still a Warlord /
+  Legendary Pirate at that moment.
+
+Decisions on what you did not say: a player who was made Warlord *after* the last leaderboard, and whose term ended
+before the next one, has no privilege (he did not appear as Warlord in the last leaderboard, as you wrote); a
+revoked title counts as lost; if the former Warlord is not the highest bounty among the candidates he is an
+Emperor / First Mate by his bounty as usual.
+
+### 2-6, 8. Colours
+
+How a colour is chosen is explained in round 6 (`Keyboard(..., style=...)`; without `style` the button text decides).
+New: `ButtonStyle.NONE` = no colour at all, not even the one the text would give. It is used only for the notification
+categories: *Davy Back Fight*, *Fight* and *Plunder* were red because their **words** are on the bot's list of red
+words (`button_style_utils.py`), not because somebody chose red; now every category button is colourless, in English
+and in Persian.
+
+| screen | change |
+|---|---|
+| Crew > Power-up (`screen_crew_powerup.py`) | Level green, Abilities red |
+| Crew > Power-up > Level (`screen_crew_level.py`) | Level up green |
+| Crew > Power-up > Abilities (`screen_crew_ability.py`) | Activate green |
+| Crew > Davy Back Fight (`screen_crew_davy_back_fight.py`) | numbers: won green, lost red (from the crew's side, the same status as the line's emoji); not finished: colourless |
+| Devil Fruit (`screen_devil_fruit.py`, `screen_devil_fruit_detail.py`) | Shop green (list and detail), Discard red |
+| Predictions (`screen_prediction.py`) | numbers: won green, lost red (the lines that carry the won / lost emoji); "+ Create" green |
+| Loans (`screen_bounty_loan.py`) | numbers: forgiven blue (either side), else a loan you gave green, a loan you got red |
+| Settings > Notifications (`settings_service.get_toggle_keyboard`, `screen_settings_notifications.py`) | ✅ Enable green, ❌ Disable red; categories colourless |
+
+### 7. New World Pirates log: who is green (`Log.py`, `leaderboard_service.py`)
+
+A number is green when the pirate **can become Pirate King in the next leaderboard**, which is decided by the same
+`get_pirate_king_candidates()` as above, for the moment the next leaderboard is made (`get_next_leaderboard_date()`,
+from `CRON_SEND_LEADERBOARD`, as the time left from now so that it agrees with the bot's clock):
+
+- the Pirate King and the 4 Emperors of the current leaderboard;
+- the Warlords / Legendary Pirates of the current leaderboard whose term has already ended, **or ends before the next
+  leaderboard is made** (the end date is known, so they are green at once, not when it ends);
+- **not** a Warlord / Legendary Pirate whose term is still running then (he will be in the leaderboard as such), a
+  permanent Legendary Pirate, an Admiral, an arrested or inactive player, or a player with no bounty.
+
+Green means *can*, not *will*: the Pirate King is the highest bounty among the green ones. With no leaderboard in the
+database nobody is green. The forecast cannot know about a term that somebody extends before the leaderboard.
+
+### 9, 10. The bot's rights in the group settings
+
+`src/service/group_service.py`: `get_bot_pin_right()` and `get_bot_delete_right()` ask Telegram what the bot is in the
+chat and answer with the new `BotAdminRight`: GRANTED, NOT_ADMIN, NOT_GRANTED (an admin without that right) or
+UNKNOWN (Telegram did not answer). `src/tg_compat/_types.py`: `ChatMember` has `can_pin_messages` and
+`can_delete_messages`, filled from Telethon's `ParticipantPermissions` (the owner and the admins of a basic group
+have both).
+
+- **Pin** (`screen_settings_features.py`): turning a pin **on** needs GRANTED. Otherwise nothing is saved, the 📌
+  button stays red and a popup (the kind you have to close) says which case it is: not an admin, an admin without the
+  "Pin messages" right, or "I couldn't check my permissions right now" (UNKNOWN). Turning a pin **off** needs nothing
+  and does not ask Telegram.
+- **Auto delete** (`screen_settings_auto_delete.py`): a timer is always saved and shown green. If the bot is not an
+  admin or has no "Delete messages" right a popup says that it deletes only its own messages, not the messages that
+  triggered them, and what to give it. No popup when it has the right, when it is UNKNOWN (a wrong warning is worse
+  than none), when you pick "Never", or when you only open the screen. Every pick without the right warns again.
+- The popups are in English and Persian (`GRP_FEATURES_PIN_*`, `AUTO_DELETE_NOT_*`), each below Telegram's limit of
+  200 characters.
+
+Things to know: a bot has to be an **admin** to pin, even if the group lets every member pin, so "not an admin" is
+"cannot pin". The Leaderboard pin is on by default (as before), so it is green in a group that never touched it
+whatever the bot can do; the check is made when somebody turns a pin **on**. The wording is mine; change the five
+texts if you prefer others.
+
+### Tested
+
+All through the real chain (`manage()`, the real screens and services, the real models on SQLite), only Telegram is
+fake. 212 checks in 5 suites (not delivered), and a crawl:
+
+- `test_round9_group_settings.py`, 91 checks: a group admin sends `/settings`, opens Features and Auto delete and
+  presses the buttons the bot put there, with the bot as admin with the right, admin without it, not an admin, and
+  Telegram not answering; the saved records, the colours, the popups (text, "alert", exactly one) in English and
+  Persian, the pin that was turned off and on again, and that nothing asks Telegram when a feature is switched.
+- `test_round9_bot_rights.py`, 24 checks: Telethon's real permission objects (admin with / without the right, owner,
+  basic-group admin, member, not in the chat) through the real `_get_chat_member`, and the answers of the service.
+- `test_round9_pirate_king.py`, 49 checks: the real `create_leaderboard_users` on real rows: a former Warlord and a
+  former Legendary Pirate become Pirate King (also when the line says Rookie); a Warlord whose term runs and a
+  permanent Legendary Pirate do not; the privilege is gone one leaderboard later; Emperors keep the old rule;
+  arrested / Admiral excluded; local leaderboards unchanged. Then the real New World Pirates log as a boss: who is
+  green (including a term ending a minute before / after the next leaderboard), and a **cross-check**: every pirate
+  is given the top bounty and the leaderboard is made; those who become Pirate King are exactly the green ones.
+- `test_round9_colours.py`, 22 checks: every colour of the table, read from the buttons the screens send.
+- `test_round8_leaderboard_log.py`, 26 checks (see above).
+- **Crawl** (not delivered): every screen reachable from /start (191, with a crew, fights, fruits, predictions, loans,
+  leaderboards, a Warlord and a Legendary Pirate) for a captain, an Admiral and a plain player, before and after the
+  change: no screen differs in text (apart from clock readings), in buttons or in errors; 32 button colours differ,
+  all of them the ones above.
+- **The same suites on the previous delivery** (zip 26), to see that they can fail: the colour suite fails 19 of its 22
+  checks. The Pirate King suite fails 5 of the 22 checks that run before it stops, all of them results of the new
+  rule (the former Warlord / Legendary Pirate is not made Pirate King, so the previous Pirate King stays one), passes
+  the other 17, and then stops, because `get_pirate_king_candidates` does not exist there. The group
+  settings suite (with the five popup texts read from the new files, since the old ones do not have them) fails 28
+  checks: the pin is turned on without the right and there is no popup; it stops at the first auto delete popup, since
+  there is none. The bot-rights suite tests code that did not exist, so it cannot start. Nothing is claimed here for
+  the New World Pirates log, whose green numbers are new.
+
+**What I could not verify:**
+- How the colours look in your Telegram app (same `_with_style` as the colours that were already in the bot).
+- The rights of the bot in a real group: I tested with Telethon's own permission objects, not with a live chat. It
+  uses `get_permissions()`, like the other admin checks (see "Chat admin/membership checks" below).
+- The 16 older suites and the tests of rounds 3 to 7 **could not be re-run**: they were lost when the sandbox was
+  reset, and I did not rewrite them from memory. The crawl above is what I used instead to look for something that
+  broke elsewhere; it found nothing.
+- MySQL and PostgreSQL (SQLite with the same tables here).
+
+## Round 10 (Nov 15): button colours, the Fight / Plunder statistics, Legendary Pirate in the leaderboard statistics, Warlord / Legendary Pirate from the moment of the appointment, and the loan legends
+
+What you asked, in the order of your messages:
+
+1. Crew: the **Leave** button is red (danger).
+2. Every **📊 Stats** button is blue (primary).
+3. Every **⬅** and **➡** page button is blue (primary). You first wrote ▶ for the right arrow and corrected it to ➡️
+   (and the left one to ⬅️): the bot's buttons keep their glyphs, only the colour changes.
+4. Fight and Plunder logs: the statistics said "Not enough data to generate statistics for this log" for players who
+   have enough logs.
+5. Global Leaderboard Ranks statistics: add "Appearances as Legendary Pirate".
+6. Warlord and Legendary Pirate privileges apply **at once** when somebody is appointed (you: /status in a group showed
+   no Warlord rank and no Warlord poster until the next global leaderboard had you in it).
+7. In a group that has a local leaderboard, the Warlord / Legendary Pirate rank is shown over the local rank.
+8. When the title ends: groups with a local leaderboard follow the local leaderboard rank; the bot's private chat (which
+   shows the global leaderboard rank) shows Rookie.
+9. Loan log: remove the 🟢 "Re-paid" and 🔵 "Forgiven" legends and their filters, add 🟡 Re-paid by you, 🟢 Re-paid to
+   you, 🟣 Forgiven by you, 🔵 Forgiven by others, each with its filter.
+
+### 1-3. Colours
+
+| button | change | where |
+|---|---|---|
+| Crew > Leave | red | `screen_crew.py` |
+| 📊 Stats (the one button of every log) | blue | `screen_logs_type.py` |
+| ⬅ / ➡ at the bottom of every list (logs, loans, Devil Fruit, predictions, ...) | blue | `list_service.py` (`get_navigation_buttons`) |
+| ⬅ / ➡ between the items, in the detail of an item | blue | `ListPage.py` (`get_previous_and_next_object_keyboard`) |
+
+The page arrows are the one piece of code that every list uses, so "all" is all. Both arrows are on every page as before
+(the pages go round).
+
+### 4. Fight and Plunder statistics (`Fight.py`, `Plunder.py`, `Log.py`, `phrases_en.py`, `phrases_fa.py`)
+
+**Why it said "Not enough data":** the statistics page is made from helper methods that return the most fought user,
+the fight with the max belly won, and so on, each looking at the player **as attacker** and **as defender**. A player who
+was never attacked, never attacked anybody, never won or never lost has nothing on one of the sides; the helpers then
+returned `None` and the page crashed with an `AttributeError`. `screen_logs_type_stats` turns any `AttributeError` into
+"Not enough data", so a bug looked like a lack of data. (This is also how the PTB original behaves.) Any player with an
+empty side saw the message.
+
+**Plunder was worse:** the "Max Impel Down sentence" line was built from an empty `Plunder()` (`sentence_duration` is
+`None`) and crashed with a `TypeError`, which is not caught: the Stats button of the Plunder log failed for **every**
+player, whatever he had.
+
+**Now:** a side with nothing counts as 0, a line with nothing to show says **—** (a dash) and the rest of the page is
+shown. The lines are filled by `Log.get_stats_item_belly()` and `Log.get_stats_name_count()`; the pieces of the lines are
+the new `LOG_STATS_*` phrases (English and Persian). For a player who has everything the text is character for
+character the one of the previous delivery (compared for four players). `Plunder.get_max_sentence` also ignores lost
+plunders without a sentence. **Correction (round 11):** the "Max belly won / lost / stolen" lines of those pages have a
+link inside a link, in the previous delivery as well as here, and they showed the address of the item as text: see
+Round 11 for the cause and the fix.
+
+The same flaw was in the statistics of **Challenges** (`Game.py`), **Doc Q** (`DocQGame.py`) and **Bounty Gift**
+(`BountyGift.py`; a player who only gave or only received got "Not enough data"). Not on your list, same cause, same
+fix.
+
+### 5. Appearances as Legendary Pirate (`Log.py`, the two phrase files)
+
+One line after the Warlord one, with the count and the percentage like the others. The total always counted the
+Legendary Pirate appearances, so before this line the lines did not add up to the total.
+
+### 6-8. Warlord / Legendary Pirate from the moment of the appointment
+
+**Before:** the rank of /status was the **higher** of the appointment and the rank of the leaderboard line, and the poster
+looked at the Pirate King line **before** the Warlord appointment. The Pirate King is the only rank that was above a
+Warlord (the Legendary Pirate and the Admiral were above it already), so the code failed in exactly one case: **a
+Warlord who is the Pirate King of a leaderboard at that moment**. He kept the Pirate King rank and poster until a
+global leaderboard was made that had him as Warlord, and in a group with a local leaderboard (which lists Warlords with
+a normal rank) the local Pirate King line stayed over the Warlord rank. That is what you described. The fight odds had
+a gap of their own: the cap of the rank came only from the leaderboard line, so a Warlord / Legendary Pirate appointed
+after the last leaderboard fought with the cap of a Rookie until the next one.
+
+**Now:**
+
+| the player is | rank shown (also for the poster, which is the player's own) | cap of the fight odds |
+|---|---|---|
+| Admiral | Admiral | his line's (as before) |
+| Legendary Pirate (appointed) | Legendary Pirate | Legendary Pirate |
+| Warlord (appointed) | Warlord | Warlord |
+| none of them | the rank of his line: the local leaderboard of the group if it has one (Rookie if he is not in it), else the global one | his global line's |
+
+The appointment wins over **any** line, global or local, Pirate King included. `get_highest_active_rank()` is now "the
+special rank, else the leaderboard rank"; `get_boss_type()` asks for the Warlord before the Pirate King line;
+`fight_get_odds()` takes the special rank over the line (not for an Admiral).
+
+**When the title ends** (the end date passes, or it is revoked):
+
+- a group with a local leaderboard follows the **local** line;
+- the private chat and a group without a local leaderboard follow the **global** line. If that line still says Warlord /
+  Legendary Pirate (it was made while he was one), it counts as **Rookie**. `reset_expired_special_rank_for_user` already
+  relabelled such a line when the end came; `get_current_leaderboard_rank()` now gives the same answer if that job did not
+  run (a restart, or an end while the bot was down);
+- a line of another rank stays what it is. A Warlord appointed **after** the last leaderboard was made, who was an
+  Emperor in it, is an Emperor again when the title ends, until the next leaderboard.
+
+Decisions on what you did not say:
+
+- The cap of the fight odds follows the rank, from the same moment (each rank has its minimum and maximum win
+  probability). With the default settings a Warlord has 95 % and a Legendary Pirate 99 %, a Rookie 80 %. A Warlord who
+  was Pirate King in the leaderboard (99 %) has 95 % at once, which is what the next leaderboard would give him. If you
+  want the odds left out of this, say so and I put that part back.
+- An Admiral who is also a Warlord / Legendary Pirate stays Admiral, and a player who is both a Legendary Pirate and a
+  Warlord is a Legendary Pirate (as before).
+- Nothing about the Pirate King who was **not** appointed, nor about local leaderboards (they still list Warlords and
+  Legendary Pirates with a normal rank) has changed.
+
+### 9. Loan log: legends and filters (`screen_bounty_loan.py`, the two phrase files)
+
+The legend is now ⚪ Active, 🟡 **Re-paid by you**, 🟢 **Re-paid to you**, 🔴 Expired, 🟣 **Forgiven by you**, 🔵 **Forgiven
+by others**. "Re-paid by you" is a loan you borrowed, "Re-paid to you" one you gave; "Forgiven by you" is a loan you
+gave and forgave, "Forgiven by others" one you borrowed and was forgiven. Every legend is also a filter ("Only ..."), the
+old 🟢 / 🔵 legends and their filters are gone, and a legend with no loans has no filter (as in every log). The emoji is
+also the one in the line and in the detail of the loan. The colours of the numbers are the ones of round 9 (forgiven
+blue, a loan you gave green, a loan you got red). The Persian wording is mine ("بازپرداخت‌شده توسط شما", ...): change
+`BOUNTY_LOAN_LEGEND_*` if you prefer others.
+
+### Noticed, not changed
+
+These are in the PTB original and are not part of what you asked; say so and I change them:
+
+- Challenges statistics: "Belly won" and "Max belly won" count the pot of the game (the stake of both players), "Max belly
+  lost" counts half of it; "Draws" counts only the draws of the games you started.
+- "Most fought user", "most plundered user", "most challenged user" and "most played game" use the biggest count in one
+  role (as attacker, or as defender), not the total of both roles.
+- The label of the Plunder statistics is "Belly stole".
+- A Persian list header has an English "a": "انتخاب کنید a *وام* را از لیست زیر" (`determine_article` is asked for the
+  English article of a Persian word in `list_service.py`).
+
+### Tested
+
+All through the real chain (`manage()`, the real screens and services, the real models on SQLite), only Telegram is fake.
+
+- `test_round10.py`, **387 checks** (not delivered): the colours read from the buttons the bot sends (also on page 2 and
+  3 of a 25-item log and in the detail of an item); the Fight and Plunder statistics for seven players with every kind of
+  history (only attacker, only attacked, both, only wins, only losses, one single item), each page compared line by
+  line with values worked out in the test from the rows (and a few by hand); the same for Challenges, Doc Q and
+  Bounty Gift, and in Persian; the Legendary Pirate line (English and Persian); a Warlord and a Legendary Pirate
+  who are Pirate King / Emperor in the global leaderboard, in the private chat, in a group without and with a local
+  leaderboard (also with a local Pirate King), the rank text and the poster (frost + Warlord stamp / lightning + "do not
+  engage"); the Admiral and the Pirate King that was not appointed, unchanged; titles that ended (global line Warlord,
+  Legendary Pirate, Emperor, the expiry job); the fight odds for each case; the loan list for the lender and the
+  borrower, in English and Persian: the emoji of each line, the legend, every filter one after the other and each loan
+  opened.
+- **The same test on the previous delivery (zip 27):** 264 of its 383 checks that run fail (the statistics pages show
+  "Not enough data", or for Plunder crash; the Warlord who is Pirate King shows Pirate King; the fight odds; the old
+  loan legends; the colours). The checks of the things that were **not** to change pass there too (the Admiral, the
+  Pirate King that was not appointed). The four statistics pages the old code could make (players with both sides)
+  are the same text on the new code.
+- The 5 older suites, 212 checks: all pass. **Crawl** of the 191 screens reachable from /start (a captain, an Admiral, a
+  plain player), before and after: the text differs only in the loan list (the legends and emojis) and in the Global
+  Leaderboard Ranks statistics (one line more); the button colours differ on 20 screens (the arrows and Stats); no
+  screen changed its error state (the crawl shows 2 errors, on the old code too, from the crawl's own invented data: a loan without a
+  source and a Davy Back Fight without players).
+- Python 3.11, 3.12 and 3.13 compile all the changed files; pyflakes shows nothing new; black (99 columns) finds no
+  difference in the lines of this round and there is no new line over 99 characters.
+
+**What I could not verify:**
+- Your own case. I do not have your data, so I could not look at your account: the explanation above (you were the
+  Pirate King of the leaderboard when you were appointed) fits all three things you saw, and it is the only case
+  where the old code showed the wrong rank, but if your account was not a Pirate King at that time it is something
+  else, and I need the rank you had and the date of the appointment.
+- The appointments are made by your dashboard. I created the rows the way the bot reads them (`Warlord` /
+  `LegendaryPirate` with an end date) and did not change `is_warlord()` / `is_legendary_pirate()`. A title that ends
+  while the bot runs was tested through its state after the end and through `reset_expired_special_rank_for_user`, not
+  by waiting for the scheduler.
+- How the colours look in your Telegram app (the same `_with_style` as the colours that were already in the bot), and a
+  real Telegram, MySQL or PostgreSQL (SQLite with the same tables here).
+- As in round 9, the suites of rounds 3 to 7 are gone since the sandbox reset, and I did not rewrite them from memory.
+
+## Round 11 (Nov 17): the Fight and Plunder statistics printed the address of the link and lost the name of the player; the names of players the bot can not mention were plain text
+
+What you reported on Nov 16, with three screenshots (Fight, Plunder and Challenge statistics after round 10):
+
+1. The links in the Fight and Plunder statistics do not render like the ones in the Challenge statistics.
+2. The link has the username "@Onepiecebountybot" when the bot is @one_piece_bountybot.
+3. "Most fought user" and "Most plundered user" are not a mention, "Most challenged user" is.
+
+The first is a mistake of mine in round 10. The second is the same mistake seen from another side (nothing is wrong with the username). The third has a different cause, found while looking at the first.
+
+### 1. A link inside a link (`Log.py`, `phrases_en.py`, `phrases_fa.py`)
+
+**What you saw:** `Max belly won: ฿360,857,202 ([Amir)](https://t.me/onepiecebountybot?start=eyJh...)`: the amount cut in the
+wrong place, a closing bracket, and the address of the item printed as text.
+
+**Why:** the line was `[฿{amount} \({mention}\)]({address})`: "amount (player)" as **one link** to the item, and the player
+inside it is a **mention, which is a link too** (`[Amir](tg://user?id=...)`). A link inside a link does not exist in
+Telegram (the Bot API documentation says that entities other than bold, italic, underline, strikethrough and spoiler can
+not contain each other). The compat layer's converter takes the first `]` as the end of the text of a link, so the link
+became "฿360,857,202 ([Amir" (pointing to Amir), and what was left, `)](https://t.me/...)`, was printed as text. The
+upstream PTB lines are built the same way; nobody saw it because those pages mostly said "Not enough data" (round 10, item
+4). When round 10 made them work, **every Fight and Plunder page with a "Max belly" line had it**, in English and Persian.
+(Challenges did not: the name there is a game, plain text, and a plain text can be inside a link.)
+
+**The username:** nothing was wrong with it. The address of the item is `https://t.me/one_piece_bountybot?start=...` and
+it was printed as text. In the markup of the bot's messages `_..._` is italics, so the two underscores were taken as
+italic marks: Telegram showed "onepiecebountybot" with "piece" in italics (it is in your screenshot). The Challenge line
+is a normal link: its address is hidden under the text, no underscore is ever read as markup.
+
+**Now:** the link is on the amount only and the mention of the player follows it, outside the link:
+
+| line | now |
+|---|---|
+| Fight: Max belly won / lost; Plunder: Max belly stolen / lost | `[฿amount](item)` then `(mention of the opponent)`: **changed** |
+| Challenges, Doc Q, Bounty Gift: Max belly won / lost, Highest given / received | unchanged: a plain name (the game, the name of the user) stays inside the one link |
+| Max Impel Down sentence, Max rank, Max bounty | unchanged |
+
+`Log.get_stats_item_belly()` has a new parameter `mention` next to `name` (`name` is plain text and goes inside the link, a
+`mention` goes after it). New phrase `LOG_STATS_ITEM_BELLY_MENTION` (English and Persian).
+
+### 2. Players the bot can not mention (`src/tg_compat/_types.py`)
+
+"Most challenged user: Soul" was blue and "Most fought user: ..." was black: the two lines are built by the same
+`get_markdown_mention()`; the difference is the player.
+
+**What happened for the players who showed as plain text:** `resolve_mentions()` believed the bot knew them and left their
+mention in the text; Telethon, when it builds the message, could not build a mention for them and **silently deletes** a
+mention it can not build (`_replace_with_mention`: `del msg_entities[i]`), so the name stayed plain: not blue, and not bold
+either. The fallback `_mentions.py` was written for (the name in bold) never ran for them.
+
+**Why it believed it:** `remember_access_hash()` stored the access hash of every user entity it saw, "min" users too.
+Telegram sends some users as "min" (typically in the updates of groups): their hash is valid only inside the message they
+were seen in, and Telethon itself refuses it (`utils.get_input_peer` does not accept a min user; neither the session nor
+its entity cache keep one). It was in our cache and could not be used.
+
+**Now:** `remember_access_hash()` ignores min users. A player the bot has only seen as a min user is treated like one it
+has never seen: `resolve_mentions()` tries a live lookup and, if it fails, writes the name in **bold**, as `_mentions.py`
+always said. `ensure_resolvable_peer()` (the check before a private message) stops counting such a hash too: a message to
+such a player is stopped before the send as "can not be reached" (the case the callers already handle), instead of
+failing in the send.
+
+**What this does not do: it does not make those players clickable.** A mention needs an access hash that Telethon can
+use, and the bot has none for them. They show in **bold** until the bot sees them again as a full user. A player who has
+written to the bot privately can be found by id (Telethon has a fallback for bots, `users.getUsers` with hash 0, see
+`get_input_entity`), so asking such a player to open the bot and press Start is the thing that is expected to work; I could
+not test it against the real Telegram.
+
+**What changes everywhere:** the same `resolve_mentions()` runs for every message, so those players are now bold where they
+were plain text, in leaderboards, logs, notifications, all of them.
+
+**An option I did not take:** for a player who has a public @username, a link `t.me/username` is clickable without any
+hash. But the username in the database can be old (a username that was released can belong to somebody else), and the link
+would open the wrong person. Say so if you want it.
+
+### Why round 10 did not catch it
+
+`test_round10.py` compared the MarkdownV2 text of the page with an expectation made with the same structure: it checked
+that the page was what the code said, not what Telegram shows. The sentence of round 10, "for a player who has everything
+the text is character for character the one of the previous delivery", was true and no comfort: the previous text had the
+same flaw. (Section 4 of round 10 has a pointer to this one.)
+
+The new `test_round11.py` (not delivered, 163 checks) sends every statistics page through the **real** compat layer
+(`Bot._prepare_text`: `resolve_mentions` and the markdown to HTML conversion) and **Telethon's own message parser** (the
+one `send_message` / `edit_message_text` use, with the step that drops a mention). Only the lookup of users is fake. It
+checks what is shown (no `](`, no square bracket, no address, no backslash, nothing italic), what each entity covers (the
+amount is **one** link to the item, with the underscores of `one_piece_bountybot` in its address; the player is a mention
+or bold, never plain), in English and Persian, with players of every kind (one the bot can mention, one it has only a min
+hash of, one never seen) and names with `_`, `.`, `-`, brackets and letters outside the BMP.
+
+### Tested
+
+- `test_round11.py`: 163 checks pass. **On the previous delivery (zip 28), 75 of the 163 fail**: the garbled text, the
+  italic "piece", the swallowed mention, the plain name of a min player. It reproduces your screenshots: `฿360,857,202
+  ([Amir)](https://t.me/onepiecebountybot?start=…)`, "piece" in italics, a black "Most fought user".
+- All 34 statistics pages of the round 10 test (both languages) through the same path: on the previous delivery the 16
+  Fight and Plunder pages show the broken text, now none does.
+- The crawl of the 191 screens (a captain, an Admiral, a plain player), before and after: no difference in any text, button
+  or colour. Through the real renderer, none of the 191 screens shows markdown syntax or an address as text, even with every
+  mention kept.
+- `test_round10.py` (387 checks, the expectation of the Fight and Plunder lines changed to the new form) and the 5 older
+  suites (212 checks): all pass. Smoke test passes. Python 3.11, 3.12 and 3.13 compile the changed files; pyflakes and black
+  show nothing new, and there is no new line over 99 characters.
+
+**What I could not verify:**
+
+- How it looks in your Telegram app: the test goes up to the message Telegram receives (text and entities), and only the
+  real Telegram can show the picture.
+- Why the bot has no usable hash for the players of your screenshot (Amir, HesamUNT and the two "most" players). The min
+  user explanation reproduces your screenshot exactly (same visible text, same entities) and is the only one I found in
+  Telethon's code, but I can not see the session of your bot. If, after this, a player who has written to the bot privately
+  is still bold, tell me which one: the bot logs `tg_compat: user <id> is not resolvable` for it.
+
+## Round 12 (Nov 17 to Nov 20): the Reddit posts as rich messages, a Reddit Post setting, posts from other subreddits when there is nothing new, videos with sound and subtitles, spoilers, and posts from a link
+
+> **Round 13 changed parts of this section (see Round 13 below).** The posts are sent over MTProto with Telethon, not over the
+> HTTP Bot API (so part 5 and `TELEGRAM_BOT_API_URL` no longer apply). The description is in a "Show Description" block that
+> closes, not in a quote with the subreddit as its author, and it can have 32,768 characters, not 3000 (so the layout and what is
+> said of the description here are the old ones). The button says "Reddit Post Link" and its colour (primary or danger) changes with every post. There is no #Reddit line any more.
+> Everything is uploaded from files (the media "by address" is not used any more), and a Telegram timeout no longer marks a post
+> as seen. The pictures and videos of a post are one under the other, each whole, not a slideshow; the subtitles of a video are written on its
+> picture, not a separate track; a GIF is sent as a GIF; a post that shares a YouTube video is sent as the video; and the flair of the post is a
+> button under the title (all in Round 13). The rest of this section (the setting, the other subreddits, the spoilers and the posts from a link) holds.
+
+What you asked, in the order of your messages (Nov 17 with the screen recording, Nov 18 with the two later ones):
+
+1. A **Reddit Post** on / off option in the Features settings of the support group.
+2. When r/onepiece and r/memepiece have no new post at the time of a Reddit post, post one from r/OnePiecePowerScaling or
+   r/onepiecetheories (you corrected the second name: it is **r/onepiecetheories**).
+3. Videos that arrive as GIFs: send them as videos.
+4. The videos have no audio track and no subtitle tracks; on Reddit they have both.
+5. Text, images, media or description hidden by a spoiler on Reddit: hide them with Telegram's own spoiler.
+6. Send the description / caption of the post too (the bot sent only the title and the media).
+7. Send the post as a **rich message**: the title in H1 and bold, no link; the media below it (several: a slideshow that you
+   swipe, like the Robin and Boa pictures of your video); below the media the description in a quote; `#Reddit`; one
+   centred button, "Reddit post link", that opens the post. A post with no media is posted without media.
+8. The button is the plain one of your screenshot (no colour, no icon).
+9. When somebody sends a link to a post of the four subreddits in the support group and the Reddit Post setting is on, the
+   bot downloads the post and posts it.
+10. The author of the quote is the **subreddit**, linked to it, and not the user who posted (this replaces the
+    `u/<username>` of your first message).
+
+### What a post looks like now
+
+```
+# **Title of the post**                  heading 1, bold, not a link
+
+[ photo / video / GIF ]                  several of them: one slideshow
+                                         (covered by a spoiler when Reddit says so)
+
+ | Description of the post               in a quote (all under a spoiler when Reddit's is)
+ | r/onepiece                            the author of the quote: the subreddit, linked to it
+
+#Reddit
+
+          [ Reddit post link ]           centred, opens the post
+```
+
+- The title is the one thing that is never hidden: Reddit shows the title of a spoiler post as well.
+- A post with no description has no quote (a quote needs a text, and I could not check that Telegram takes an empty one).
+  The linked subreddit is then in a line of its own, where the author of the quote would be.
+- A post that shares a page (a link post) shows the address of the page in the quote. A cross-post has the media and the
+  text of the original post (the cross-post itself has only a title).
+- A description longer than **3000** characters (`REDDIT_POST_MAX_DESCRIPTION_LENGTH`) is cut at the end of a paragraph, a
+  sentence or a word, with `…`; the button is how to read the rest.
+- The button opens the address of the post on reddit.com (before, the title was a link to the short `redd.it/...` one).
+- The description is Reddit's markdown turned into Telegram's formatting: bold, italic, strikethrough, code, links,
+  superscript, headings (bold), bullet and numbered lists, quotes (italic), code blocks, simple tables (as text).
+
+### 1. The Reddit Post setting (`Feature.py`, `group_service.py`, `screen_settings_features.py`, the two phrase files)
+
+**Where:** Group settings > Features of the main group (`MAIN_GROUP_ID`), in its general chat. It is a *restricted* feature
+like Message Filter: no other group shows it, and the topics of the main group do not either (the posts go to the general
+chat, so a switch in a topic would change nothing). **Look:** "Reddit Post" (English), "پست ردیت" (Persian), green when on
+and red when off like the other buttons.
+
+**Default: on**, so nothing changes until somebody turns it off. Like every feature it is stored only when it differs from
+the default (a `GroupChatEnabledDisabledFeature` row means "off"), so there is nothing to migrate.
+
+**What it turns off:** the two Reddit post timers (`REDDIT_POST_ONE_PIECE`, `REDDIT_POST_MEME_PIECE`): they run at their
+times as before and return at once, without even connecting to Reddit. And the posts from a link (section 6). Turning it on
+again needs nothing else. `main_group_feature_is_enabled()` reads it (a main group that the bot has never been in has the
+default of the feature).
+
+### 2. When there is nothing new (`reddit_service.py`, `Environment.py`)
+
+**Order:** the subreddit of the timer, then the other of the two main ones, then the fallback ones, r/OnePiecePowerScaling
+and r/onepiecetheories, **in a random order every time**. In each subreddit: the first of its 10 hot posts that is not
+stickied, not NSFW, not taken down and not posted already. The first one found is posted and the run ends.
+
+- `REDDIT_FALLBACK_SUBREDDITS` (default `OnePiecePowerScaling|onepiecetheories`, names separated by `|`, an `r/` in front is
+  taken away). The two main ones keep their variables (`REDDIT_ONE_PIECE_SUBREDDIT`, `REDDIT_MEME_PIECE_SUBREDDIT`).
+- **My reading of "the two subreddits":** r/onepiece and r/memepiece together. A timer looks in its own subreddit, then in
+  the other one, and only then in the two fallback ones. If you want each timer to go to the fallback ones straight away,
+  say so: it is one line.
+- **The bot now remembers the last 200 posts it posted (it was 20).** With four subreddits looked through in turn, their hot
+  posts are about 40, and 20 would let old ones come back as new.
+- A post that a moderator or the user took down is skipped (new; NSFW and stickied were skipped before).
+- If Reddit fails for one subreddit (a wrong name, a ban, Reddit down), the next one is tried. If nothing was posted and
+  Reddit did fail, the first error is raised as before.
+- If a subreddit has nothing new (all its hot posts were posted) and the others neither, nothing is posted, as before.
+
+### 3. Videos: why there was no sound, and why some were GIFs (`reddit_media_utils.py`)
+
+**Why:** Reddit keeps a video in **separate files**: the one the bot downloaded (`fallback_url`, `DASH_720.mp4`) is only the
+picture; the sound and the subtitles are other files. So the file the bot sent had one video track and nothing else: no
+audio track, no subtitle track. That is the cause of what you saw in the tracks, and it also fits the GIFs: Telegram plays
+a video with no sound like a GIF (I could not look at Telegram's side of it from here).
+
+**Now**, for a video (not a Reddit GIF), `prepare_reddit_video()` makes one mp4 with ffmpeg, **copying** the streams (no
+re-encoding: a few seconds, no CPU), in this order:
+
+1. **The playlist of the video** (`HLSPlaylist.m3u8`): the best quality that fits in Telegram's limit, its default audio,
+   and **every subtitle** of the playlist, each as a soft subtitle track (`mov_text`) with its language. (Reddit lists the
+   subtitles in the playlist only when the address has `f=subsAll`; the bot adds it.)
+2. If that does not work, **the files next to the video**: `DASH_<height>.mp4`, the audio (`DASH_AUDIO_128.mp4`,
+   `DASH_AUDIO_64.mp4`, `DASH_audio.mp4`, `audio`) and the captions (`wh_ben_en.vtt`), lower qualities when the first is too big.
+3. If neither works, or there is no ffmpeg: the picture alone, **as before**, with a WARNING in the log that says what failed.
+
+The file has `faststart` (it plays while it downloads). If ffmpeg cannot take the subtitles, the video goes with sound and
+without them (WARNING). Reddit GIF loops (`is_gif`) and real `.gif` files go as animations; they have no sound to put in.
+
+- **Limit:** Telegram takes 50 MB from a bot (the bot works with 48). The qualities that fit are tried (3 at most); a video
+  that is too big in all of them, or that Reddit no longer has (403 / 404 / 410), is left out of the post and **the rest of
+  the post is sent** (title, description, button). A temporary failure (Reddit or Telegram not answering) does not mark the
+  post as seen, so it is tried again at the next run (at most 2 failures per run).
+- Videos are always **uploaded** (Telegram can not take the sound and the subtitles from an address); pictures and GIFs go
+  by address when Telegram can take them from Reddit, and uploaded when it can not (see section 5). A picture that is
+  uploaded is shrunk first if it is over 9 MB, or if its width and height add up to more than 9800 (Telegram's limits).
+- **New dependency: `imageio-ffmpeg`** (in `requirements.txt`). The bot uses the `ffmpeg` of the system when there is one,
+  and the one of this package when there is not (`IMAGEIO_FFMPEG_EXE` points it to another binary). The Dockerfile of the
+  project has no ffmpeg; the package fetches one for the platform it is installed on. **Size:** the wheel is about 65 MB and
+  the installed binary about 165 MB (what I tested). If that is too much for your host, `apt-get install -y ffmpeg` in the
+  Dockerfile does the same (and `imageio-ffmpeg` can then be taken out of `requirements.txt`).
+
+### 4. Spoilers
+
+A post marked as a spoiler on Reddit (also when it is the original post of a cross-post) goes out like this:
+
+- every photo, video and GIF has Telegram's spoiler cover (`has_spoiler`), in a slideshow too;
+- the **whole description** is under one spoiler, and so are the caption of a gallery picture and the address of a link post;
+- the title stays in the open (above).
+
+And a spoiler **inside** a description (`>!hidden!<` of Reddit) becomes Telegram's spoiler on exactly that text. A spoiler
+must never be shown by mistake, so: one that Reddit's text opens and does not close, or one that goes over a blank line
+(which Reddit would not take as a spoiler), is hidden up to its end; and a description that is cut in the middle of a
+spoiler is cut with the spoiler closed. If the whole post is a spoiler, one cover is enough and there are no spoilers
+inside spoilers.
+
+### 5. How the message is sent (`rich_message_utils.py`, `reddit_service.py`)
+
+> **Replaced in Round 13:** the posts go over MTProto (Round 13, parts 1 and 2). This is how it was in zip 30.
+
+**Rich messages can only be sent through the HTTP Bot API** (`sendRichMessage`); Telethon, which the rest of the bot uses
+(MTProto), has no way to send them. So this part of the bot calls the Bot API with `requests` in a thread (the bot does not
+stand still while a video is uploaded) with the `BOT_TOKEN` it already has. Replies and topics (`reply_parameters`,
+`message_thread_id`) are supported, since the link feature needs them.
+
+- `TELEGRAM_BOT_API_URL` (default `https://api.telegram.org`): only change it to use a Bot API server of your own. It has to
+  be a **Bot API 10.3 or newer**: rich messages came with 10.1, the blocks that are sent here with 10.2 and the button block
+  ("Reddit post link") with 10.3. api.telegram.org is 10.4 (Nov 9, 2026).
+- **The bot token is never logged or kept.** The Bot API address has it in it, and `urllib3` writes that address to the log
+  at DEBUG level, so its logger is kept at WARNING; every error is cleaned of the token and raised without the original
+  one. (A test with the log at DEBUG found the token in it before this was done.)
+- Errors become the bot's usual ones: 429 > `RetryAfter`, 403 > `Forbidden`, 400 / 404 > `BadRequest`, 5xx and a connection
+  that fails > `NetworkError`, a read timeout > `TimedOut` (Telegram may have sent it: the post is marked as seen, not
+  sent twice).
+
+**Three ways to send a post**, each one only if Telegram refused the one before (`BadRequest`):
+
+1. The rich message, pictures and GIFs **by address** (Telegram takes them from Reddit), videos uploaded. (A post with
+   nothing to take by address, like a post with no media or only videos, starts at the next one.) A refusal is a WARNING.
+2. The rich message with **everything uploaded** (the pictures downloaded, shrunk if needed).
+3. **The old form**, as before the rich messages: the title as a link, `Posted by u/<user> on r/<subreddit>`, the first
+   media, and no description. A spoiler post goes without media in this form, which cannot hide it. So if Telegram refuses
+   the rich message in every way (a block it does not take, a Bot API too old), the post is still sent rather than lost,
+   and the log shows an ERROR with the reason (it reaches Sentry).
+
+What happens to a post that fails: Telegram says no for a reason that will not change (`BadRequest`) > marked as seen, so it
+does not come back at every run; a network failure or Reddit not answering > not marked, tried again next time (2 failures
+stop the run); `RetryAfter` stops the run; anything else Telegram says (the bot was removed from the group...) is raised as
+before. The post is remembered with its `message_id` as before (`RedditGroupPost`).
+
+### 6. Posts from a link (`manage_message_links` in `reddit_service.py`, called from `group_chat_manager.py`)
+
+When somebody sends in the **main group** a text message with a link to a post of the **four subreddits** (r/onepiece,
+r/memepiece, r/OnePiecePowerScaling, r/onepiecetheories), and the Reddit Post setting is on (and `ENABLE_REDDIT_POSTS`, the
+variable that already switches the Reddit features), the bot gets the post from Reddit and posts it as the rich message above
+**as a reply to the message with the link** (in the same topic).
+
+- **Links it understands:** `reddit.com/r/<sub>/comments/<id>/...` (any `www`, `old`, `np`, `m`), `reddit.com/comments/<id>`,
+  `reddit.com/gallery/<id>`, `redd.it/<id>`, and the share links of the apps (`reddit.com/r/<sub>/s/<code>`, which Reddit
+  turns into the post). Links hidden behind words are found too. A link to a **comment**, to a subreddit, a user, a picture
+  or a look-alike address is not a post link and is left alone.
+- **Silent when there is nothing to do:** a link of another subreddit, a dead, private or banned post, an NSFW or taken-down
+  post, a link in a command, a message of a bot, a Reddit Post setting that is off: no answer and nothing in the log above
+  DEBUG (a link that people send by mistake must not fill the log or Sentry). A Reddit failure that is not a dead link is a
+  WARNING; missing Reddit credentials an ERROR.
+- **Limits:** 3 links per message (more are ignored, and a message with several links gets its posts one after the other);
+  the same post asked twice at once is fetched once; the messages are served 2 at a time, and 10 at most are being served or
+  waiting in total (the links of the ones after that are ignored until there is room). The work runs in the background, so
+  a long video does not hold up the messages of the group.
+- **A post that the timer posted already is posted again** when somebody sends its link (they asked for it); a stickied post
+  is fine (the timers skip those). A post posted from a link is remembered like the others, so the timers do not repeat it.
+- **Not looked at:** the caption of a photo or a video (only text messages), and the messages of an anonymous admin or of a
+  channel (the message handler of the bot stops those before this: nobody knows who sent them).
+- A bug in this hook can not stop the message from being handled: it is caught and logged as an ERROR, and the message goes
+  on as it did before.
+
+### Files
+
+| file | what |
+|---|---|
+| `src/service/reddit_service.py` | the timer flow (setting, subreddits, fallback, remembered posts), the three ways to send, the error policy, the link feature |
+| `src/utils/reddit_post_utils.py` (new) | reads a post (title, media, description, spoiler, cross-post, link post), builds the blocks of the message, finds the post links in a text |
+| `src/utils/reddit_markdown_utils.py` (new) | Reddit markdown to rich text, spoilers kept closed, the cut of a long description |
+| `src/utils/reddit_media_utils.py` (new) | the video (playlist or files + ffmpeg), pictures, GIFs, the ffmpeg to use |
+| `src/utils/rich_message_utils.py` (new) | the blocks and the rich text, `sendRichMessage` over HTTP, errors, the token |
+| `src/utils/image_fetch.py` | `fetch_to_file(quiet=True)`: a file that may not be there is a debug message, not a WARNING |
+| `src/model/enums/Feature.py` | `REDDIT_POST = 17`, restricted |
+| `src/service/group_service.py` | `main_group_feature_is_enabled()` |
+| `src/chat/group/screens/screen_settings_features.py` | the button is not in the topics |
+| `src/chat/group/group_chat_manager.py` | calls the link feature for the main group |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | `FEATURE_REDDIT_POST` |
+| `resources/Environment.py` | `REDDIT_FALLBACK_SUBREDDITS`, `REDDIT_POST_MAX_DESCRIPTION_LENGTH`, `TELEGRAM_BOT_API_URL` |
+| `constants.py` | `REDDIT_BASE_URL` |
+| `requirements.txt` | `imageio-ffmpeg>=0.5.1` |
+
+Nothing changes in the database (no new table or column). New environment variables are all optional (defaults above).
+
+### Tested
+
+Five new test files (not delivered, **506 checks**), and every message they build is also checked field by field against
+the types of Bot API 10.4 (Telegram's own description of the API: required fields, types, allowed values):
+
+- `test_r12_pure` (140): Reddit markdown to rich text (every kind of text above, spoilers open, unclosed and cut), the layout
+  of the message for every kind of post, the parser of links, the reading of posts (galleries, cross-posts, link posts).
+- `test_r12_botapi_client` (34): the sender against a fake Bot API server (form fields, uploads, reply and topic, every
+  error code, the token never in a log, an error or a variable, also with the log at DEBUG).
+- `test_r12_service` (90): the bot's real models on SQLite, a fake Reddit (real `asyncpraw` objects) and a fake Bot API: the
+  setting (the Features screen, colours, the row only when off), the order of the subreddits and the fallback, the
+  remembered posts, skipped posts, Reddit failing, the three ways to send, the error policy.
+- `test_r12_links` (94): the link feature through the real handler of the group: every kind of link, groups and topics,
+  replies, the setting off, commands, bots, the limits, share links, dead links and the level they are logged at.
+- `test_r12_media` (148): **real ffmpeg** (the system one 6.1.1, and also the one of `imageio-ffmpeg`, 9.0.2) with a fake
+  `v.redd.it` that serves real HLS and DASH files: the mp4 that comes out has the video, the audio and every subtitle
+  track with its language (read back with ffprobe); and every failure (no ffmpeg, no playlist, a missing piece of the video,
+  no audio, no subtitles, too big, gone, a failure that goes away), pictures that need shrinking, GIFs.
+- **Mutation testing** of the link code (25 deliberate bugs) and of the media code (27): all were caught except one that is
+  not a bug (the explicit `aac_adtstoasc` filter, which ffmpeg adds by itself).
+- **Bugs the tests found in my own code, before delivery:** the bot token in the DEBUG log of `urllib3`; ffmpeg skipping
+  a missing piece of the playlist **without failing** (a video with a hole in it, now detected and sent another way); a
+  wrong count of subtitle tracks after a retry; and probes of optional files that would have flooded the log and Sentry.
+- The crawl of the 191 screens, before (zip 29) and after: no difference in any text, button, colour or error. (The same 2
+  screens fail in both: rows that the crawl invents with a field missing, a loan without a source and a Davy Back Fight
+  without a player. Not touched by this round.)
+- `test_round10.py` (387), `test_round11.py` (163), the 5 older suites (212) and the smoke test: all pass, in the same
+  final run as the new ones (13 suites, 0 failures). Python 3.11, 3.12 and 3.13 compile the changed files; black and
+  pyflakes show nothing new, and there is no new line over 99 characters.
+
+**What I could not verify:**
+
+- **Real Telegram.** The messages follow the documented fields of Bot API 10.4 and a fake server took them, but I could not
+  send one to Telegram from here. So I do not know for sure that Telegram accepts every message (a quote with only a credit,
+  a slideshow with many pictures, a spoiler cover inside a slideshow, a reply inside a topic), nor how it looks in the apps
+  (the H1, the centred button, the linked author of the quote). If Telegram refuses a message, the ways of section 5 send
+  the post anyway (in the old form at worst) and the log says why: please send me that log line if you ever see it.
+- **Real Reddit.** The names it uses (the playlist, the `DASH_*` and audio files, the `f=subsAll` parameter, the `wh_ben_en.vtt`
+  captions, the fields of a post) are the ones that Reddit and `asyncpraw` use, but I could not reach Reddit from here. If
+  Reddit serves a video differently, it falls back to the picture alone with a WARNING that says what failed.
+- **Subtitles in Telegram's player.** The mp4 has the subtitle tracks (checked with ffprobe), as Reddit's video has. I do not
+  know if Telegram's apps show a way to turn them on: as far as I know their player has none for the tracks of an mp4. If you
+  see the sound but no subtitles, that is why, and the alternative (burning the subtitles into the picture) costs time and
+  CPU, so I did not do it without asking.
+- **A video that has no sound on Reddit** has no audio track after this either, so Telegram may still show it as a GIF. (A
+  silent audio track would change that; say so if you see it.)
+- **ffmpeg of `imageio-ffmpeg`** was run on Linux x86-64 only. On another platform pip installs another binary that I did not
+  test.
+- A video that is over 48 MB in every quality is left out of the post (the rest is sent).
+
+## Round 13 (Nov 20 to Dec 2): the Reddit posts over MTProto with a "Show Description" block, FastTelethon + cryptg + uvloop, a faster /status, the poster names, and the media of the Reddit posts
+
+This is zip 32: **all the files that changed against zip 30**, so it replaces zip 31 (it has everything that zip 31 had, and what you asked after it: items 6 to 16 below). **It changes parts of Round 12**: see the note at the top of Round 12. **Round 14 (zip 33) undoes or changes parts of it**: 7, 10, 11, 12, 13 and 14 say so where they are.
+
+What you asked, in the order of your messages:
+
+1. (Nov 20, with the log lines `Timed out calling sendRichMessage of the Bot API`) The Reddit posts were not arriving, not even the
+   ones of the timer. "Why use the Bot API when Telethon uses MTProto?" (and Telethon 1.46 is out).
+2. (Nov 21) A rich message can have 32,768 characters: why 3000, and why a cut description? Remove the quote and the subreddit name
+   (it isn't a quote, so it has no author), use a **Show Description** block, make the description look as good as it can inside it,
+   and change the colour of the button with every post.
+3. (Nov 21) Use cryptg, FastTelethon and uvloop wherever possible (the bounty poster upload and more); uvloop for the speed of the messages.
+4. (Nov 22) What I called a "fast upload" was not what you asked for: it is **FastTelethon, the gist of painor**. And /status takes
+   5 to 8 seconds while the other commands answer in 2.
+5. (Nov 22) The poster name "𝙼𝙾𝙽𝙺𝙴𝚈 .D ʟᴜғғʏ ツ": show a character if the poster can draw it, otherwise leave it out completely (the
+   ツ was spelled out), and where is the F of LUFFY?
+6. (Nov 26, after zip 31 was sent) No #Reddit line in the post: removed.
+7. (Nov 26) /status: the wanted poster is cut at the top and bottom in a private chat (screenshot) and fine in groups: "mind explaining?".
+   (Nov 27) "I see, then try if anything is possible to make it display correctly even with the daily reward quote."
+8. (Nov 26) A Reddit post with 5 pictures: the bot sent 4. (Nov 27) A post with 2 pictures was sent with no media at all, and the log
+   has `HTTP Error 404` for each of its pictures.
+9. (Nov 26) A post that shares a YouTube link, which Reddit shows as a video: the bot sent the link. Download the video and upload it instead.
+10. (Nov 26) A "GIF" on Reddit that the bot sent as a video: send it as a GIF.
+11. (Nov 26) A screen recording that is stuck after a few seconds. And the subtitles must be hard (written on the picture), not soft.
+12. (Nov 26) The pictures and videos are not shown whole in the message, only when they are opened, so the text of a subtitle can't be read.
+13. (Nov 26) The button with the link of the post had the colour `success`: you only said primary and danger.
+14. (Nov 26) The tag of the post (its flair) below the title, if Reddit gives it; as a button like the New and Beta ones of your video, with
+    the name of the tag (Discussion); pressing it says "this is a discussion post"; any of primary, success and danger, never colourless.
+15. (Nov 26) A video of 1 minute 12 seconds that the bot uploaded with only 4 seconds.
+16. (Nov 27) "Why didn't these errors come in my error log chat?"
+
+### What a post looks like now
+
+```
+# **Title of the post**              heading 1, bold, not a link
+
+[ Discussion ]                       the flair of the post, if it has one (see 14): a small coloured button.
+                                     Tapping it says "this is a discussion post" at the top of the chat
+
+[ picture / video / GIF ]            each one whole, one under the other (see 12); all under Telegram's spoiler
+                                     when the Reddit post has one
+
+> Show Description                   a block that opens and closes; it arrives closed. The description is
+                                     inside it, formatted like on Reddit (see 3)
+
+          [ Reddit Post Link ]       centred, opens the post on Reddit; primary or danger, changing with every post
+```
+
+- No quote, no subreddit name, no username: it is not a quote, so there is no author. No #Reddit line either (Round 12 had it).
+- A post without a description has no "Show Description" block. A post without media is title, block and button.
+- A post that only shares a page (a link post) has the address of the page between the media and the block, not inside the block,
+  where it would be hidden. When it shares a video that the bot downloaded (see 11) the video is in the message and the address is not.
+- A post with a spoiler: its media, its description and the address of its page are under Telegram's spoiler. The title is not.
+- The button says **Reddit Post Link** (it said "Reddit post link").
+
+### 1. The posts go over MTProto, with Telethon (`rich.py`, `_bot.py`, `rich_message_utils.py`, `reddit_service.py`, `requirements.txt`)
+
+You were right: Telethon 1.45 and later has the rich message in its own TL types (`InputRichMessage` in `messages.SendMessage`, the
+`PageBlock*` and `RichText*` ones), so Round 12 did not need the HTTP Bot API.
+
+- `rich_message_utils.py` and `reddit_post_utils.py` still write the message as the same list of blocks (dicts; only the way of writing
+  them down is the one of the Bot API documentation). `src/tg_compat/rich.py` turns them into Telethon's TL objects and sends them
+  with the connection the bot already has. No HTTP call to the Bot API is made any more (the `requests` call that carried the bot token
+  is gone), and `TELEGRAM_BOT_API_URL` is removed (it is not read: take it out of your environment if you set it).
+- **Everything is uploaded from files**, pictures, videos and GIFs (the "media by address", where Telegram is asked to fetch from
+  Reddit, is gone). A video needs its size and duration with MTProto: `probe_video` in `reddit_media_utils.py` gets them with
+  ffmpeg (no ffprobe needed). A video of more than 48 MiB is still left out, as in Round 12.
+- The uploads go through the FastTelethon client (section 4). The request that sends the message waits 120 s and is made twice
+  with the same random id, which Telegram does not send twice.
+- `requirements.txt`: `Telethon>=1.45,<2.0` (1.45 is the first with the block of buttons). pip takes the newest below 2.0, which
+  is 1.46.0 today. With an older Telethon the bot still starts: `check_telethon_supports_rich_messages()` makes the rich message
+  fail as a BadRequest and the posts go the old way (see 2).
+
+### 2. Why the posts of the timer did not arrive, and what is done now (`reddit_service.py`)
+
+What your log shows: three posts, one after the other, `Timed out calling sendRichMessage of the Bot API`. **In zip 30 a Telegram
+timeout counted as a failure and also marked the post as seen** (so that a post that Telegram may have sent is not sent twice). So
+each of the three posts was lost for good, the next run took the next post, and it timed out the same way: no post of the timer
+arrived. Why the Bot API timed out from your host I cannot tell from here. Over MTProto that way is not used any more, and the
+policy is changed so that one timeout does not lose a post:
+
+- The ladder for a post: the rich message (the whole description, then 8000 characters of it, then 3000, if Telegram refuses the
+  longer one; the files that were uploaded are used again) -> if Telegram refuses it, the post as the bot sent it before the rich
+  messages (media with a caption, or text; **a post with a spoiler is never sent with its media that way**) -> if that is refused too,
+  the post is marked as seen, so it is not tried on every run.
+- Telegram not answering: the post is **not** marked as seen. It is tried again in the next run, and given up after
+  `MAX_TIMEOUTS_PER_POST = 2` timeouts. The price is that a post that Telegram got but did not answer for could be sent twice;
+  I chose that over losing the posts of the timer.
+- `MAX_TELEGRAM_FAILURES_PER_RUN = 2`: after two failures in a run (Telegram or Reddit not answering, counted together, as before) the
+  run stops. A flood wait stops it at once. A Forbidden (the bot cannot write in the group) is raised, as before.
+
+### 3. "Show Description" and the 32,768 characters (`reddit_markdown_utils.py`, `reddit_post_utils.py`, `rich_message_utils.py`)
+
+- A message can have 32,768 characters and the description gets what the rest of the message leaves of them (title, page address,
+  the button and a reserve of 500 take some). `REDDIT_POST_MAX_DESCRIPTION_LENGTH` is 32768 now (it was 3000); a smaller
+  number cuts the descriptions shorter. A description that does not fit keeps what comes first, the block that does not fit is cut at the end of
+  a word, what comes after it is left out, and a "…" says that it was cut.
+  I could not send to Telegram from here, so I do not know whether it takes every message of that size: that is what the versions
+  of 8000 and 3000 characters are for.
+- The description is no longer one text with Telegram's formatting: it is **blocks**, so that it looks like on Reddit: paragraphs
+  with bold, italic, bold italic (`***x***`), strikethrough, spoiler (`>!...!<`), superscript, inline code and links (also `u/name`
+  and `r/name`); headings; bullet and numbered lists, with lists inside lists; quotes, with quotes inside quotes; blocks of code with
+  their language; tables (more than 12 columns or 60 rows are shown as code, as they are written); dividers. Lists and quotes
+  deeper than 3 are shown at the third level, and only the first 50,000 characters of a text are read.
+- What the Reddit post hides with `>!...!<` is hidden with Telegram's spoiler inside the block, and a post that is a spoiler hides it all.
+- **Bugs that the tests found in the converter and that are fixed:** `***bold italic***` was not understood; thousands of `>` in a row
+  (a quote of a quote of a quote...) made Python raise a RecursionError; a spoiler inside `^(...)` leaked out of it; `>!` inside a
+  code span or escaped (`\>!`) was taken as a spoiler; a spoiler inside a spoiler in a post that is all hidden leaked.
+- **A guard:** if the converter raises an error with any text, the log says `Could not format the description of reddit post <url>`
+  and the description is sent as plain paragraphs (under the spoiler if the post has one), so a strange text does not stop the post.
+
+The colour of the button with the link: see 13.
+
+### 4. cryptg, uvloop and FastTelethon (`speedups.py`, `fast_telethon.py`, `runtime.py`, `main.py`, `Environment.py`)
+
+- **cryptg:** in `requirements.txt` (`cryptg>=0.5`). Telethon uses it by itself when it is installed: the encryption of everything that
+  the bot sends and receives is then done in compiled code, not in Python.
+- **uvloop:** in `requirements.txt` (not for Windows). `main.py` runs the bot with it (`speedups.run`); `ENABLE_UVLOOP=False` goes
+  back to the loop of Python. How much faster the messages are I could not measure.
+- At startup the log says what the bot runs with, and what is missing: `Event loop: uvloop 0.23.0`, `Encryption: cryptg 0.6.1`,
+  `Uploads: FastTelethon, with up to 20 connections`. Without cryptg it says `Encryption: libssl` or `pyaes` as a WARNING
+  (`pyaes` is Python code, and slow).
+- **FastTelethon** is the upload of the gist of painor, written again for this bot, in `fast_telethon.py` (the client class of the
+  bot is now a `FastTelegramClient`, so **every** upload of the bot goes through it: the posters, the pictures of the games, the pictures and
+  videos of the Reddit posts):
+  - The parts are of 512 KB, the biggest that Telegram takes. A file of up to 5 MiB (a poster is around 250 KB) is **one request through
+    the connection of the bot**, with no new connection. A bigger file gets one new connection for each 5 MiB, up to
+    `FAST_UPLOAD_MAX_CONNECTIONS` (20, as in the gist), and the parts go through all of them at the same time.
+  - The new connections are only a help: one that cannot connect, fails or goes silent does not fail the upload (the part goes through
+    another connection, the bot's own the last, and an error is the same one that Telethon would give). A flood wait is passed on as
+    it is. After 3 uploads in a row in which the new connections did nothing they are left out for 10 minutes. A cancelled upload closes
+    its connections.
+  - `ENABLE_FAST_UPLOAD=False` uploads the way Telethon does. The download half of the gist is not used: the files that the bot downloads
+    are small (a profile photo is one request, see 5).
+
+### 5. /status: where the time went (`bounty_poster_service.py`, `screen_status.py`, `user_service.py`, `profile_photo_cache.py`, `_types.py`)
+
+I could not time /status on your server. What I found by reading the code and what is changed:
+
+- **The poster decided what it looked like in the thread that draws it**: four database queries (capture condition, effects, stamp) on
+  a connection of its own that nothing keeps alive between two posters, so the first /status after a quiet while paid for a new
+  connection, or for the failure of the one that the database had closed. Now `get_poster_style` decides it on the thread of the update,
+  which has the connection, and the drawing thread makes no query (`PosterStyle`).
+- **The profile photo** was asked for as a list of the photos of the user and then downloaded in small parts, one after the other,
+  for every poster. Now, when Telegram's user says which photo it has (`TelegramUser.profile_photo_id`), the photo is downloaded in
+  **one request** without asking for the list, and kept on disk (`PROFILE_PHOTO_CACHE_SIZE`, 200 photos; a new photo is a new id, so it
+  is downloaded again). The second poster of a user makes no request. If the direct download fails, or the user does not say it, the photo is
+  asked for the way it always was.
+- **The upload** of the poster is one request (section 4).
+- **A line in the log says where the time went** (the numbers here are only an example): `Bounty poster of user <id> drawn in 2.31s:
+  style 0.01s, profile photo 0.84s, drawing 1.46s` and `Bounty poster of user <id> sent in 3.02s: poster 2.31s, upload and send
+  0.71s (243 KB)`. They are INFO when the poster took 1.5 s or more, DEBUG otherwise. **If /status is still slow, send me those two
+  lines of a slow one.**
+
+### 6. Poster names (`bounty_poster_service.py`)
+
+- **ツ and the other East Asian characters** (kana, Chinese characters, Hangul, Bopomofo...) cannot be printed on the poster, and
+  unidecode only gives the sound they have in Japanese, Chinese or Korean ("ツ" became "tsu"). They are now **left out**, like the
+  symbols are. Only when a user's two names have nothing else to show ("田中", "ルフィ") are they spelled out, so that the poster is not
+  an "Unknown" pirate. The decision is for the two names together ("ツ" as a first name and "Luffy" as a last one is a Luffy).
+- **"ғ" and "Ғ"** (the Cyrillic letter that the small-capital fonts use for F) read as **F**: "ʟᴜғғʏ" is LUFFY (it was "LUY").
+- More letters of the fancy text generators read as the letters they are: the Canadian Syllabics ones ("ᗩᗷᑕᗪᗴᖴᘜᕼ..."), the squared,
+  circled and superscript ones (by their Unicode name), and the "ǫ" that stands in for the small capital Q, only inside a run of letters
+  that has small capitals of its own. Names in other scripts are still transliterated as they were.
+- Tell me if you want other scripts (Arabic, Hebrew, Thai, Devanagari...) treated like ツ, or the pure East Asian names left out as well.
+
+### 7. /status in a private chat: why the poster was cut, and why groups were fine (`phrases_en.py`, `phrases_fa.py`)
+
+> **Undone in Round 14 (zip 33):** you asked for the quote to be as it was, so it is again in the line that the game had (Round 14, 3). The poster can be cut in a private chat again.
+
+What you saw: in a private chat the wanted poster of /status had its top and bottom cut off, in a group it was whole.
+
+Why, as far as I can tell (I can't open Telegram from here: this is how your screenshots read, and what the code puts under the poster,
+not something I measured): when a user has a daily reward, the caption under the poster ends with a quote about it, and it was **one
+long line**. Telegram makes a message with a picture as wide as the widest line of its text, and when that line is wider than the
+poster it stretches the poster to the width of the message; the height stays the same, so the top and the bottom are cut. A private
+chat has room for the line to be that long; the bubbles of a group are narrower, so the line was wrapped inside the width of the
+poster and nothing was stretched. That is why groups looked right.
+
+What is changed: the quote is written in **short lines** (4 in English, 5 in Persian; none has more than 30 characters, and the poster
+fits about 33 characters of that text), so no line is wider than the poster whatever the width of the chat. It is still one quote with the same
+words. `/reward` is in it once and never at the start of a line (every Persian line starts with a Persian word, so Telegram lays it out right
+to left). Nothing else of the caption is changed.
+
+Tested with the real markdown conversion and a real /status in a private chat with a real poster (the caption that Telegram gets has the quote in
+lines of 30 characters or fewer, and after the reward was taken it has no quote). **Not verified: how it looks in the Telegram apps.** If a poster
+is still cut with some other caption, send me the screenshot and the rank of that user: it would be another long line.
+
+### 8. Pictures that are not where Reddit says (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`)
+
+What your logs showed: `Could not download https://i.redd.it/<id>.jpg - urllib: HTTP Error 404` and then "sent without it: the photo is gone",
+first for the 5th picture of a post (4 of 5 were sent), then for both pictures of the Sanji post (none was sent).
+
+What the code did: for a gallery Reddit says what each picture is (`image/jpg`...) and gives an address in its own preview host
+(`preview.redd.it/...`, with a signature), but not where the file is. The bot made up `https://i.redd.it/<id>.<extension of the type>` and
+that was the only place it looked at: a 404 there meant "the picture is gone", and the picture was left out. **I can't reach Reddit from
+here, so I can't tell why that file is a 404 for your two posts**; what I know is that Reddit's own data has other places for the same
+picture, and the bot did not try any of them.
+
+What it does now: every picture has up to 8 places (`MAX_MEDIA_CANDIDATES`), tried in this order until one has it:
+
+1. `i.redd.it/<id>` with the extension of the signed address that Reddit gives, then with the one of the type that Reddit says;
+2. the signed address itself (it has the picture whatever its file is called);
+3. `i.redd.it/<id>` with `jpg`, `png`, `jpeg` and `webp`;
+4. the smaller copies that Reddit made of the picture, the biggest first.
+
+A picture that a link post shares (i.redd.it, i.imgur.com) has the previews that Reddit made of it as its other places, and a GIF has its
+file and the video that Reddit made of it (see 10). When a picture is got from another place the log says `... was got from another
+address, ...`.
+
+- A picture is left out only when it is gone or not usable in **every** place (400, 403, 404, 410, not a picture, too big even made smaller).
+  The post is sent without it, and the reason of each place is in the log and in the error chat (see 15).
+- A place that fails for a reason that can go away (the network, Reddit not answering, 429, 5xx) does not mean "gone": the post is tried
+  again in the next run, up to `MAX_MEDIA_FAILURES_PER_POST = 3` times, and only then sent without that media.
+
+### 9. Videos that were cut, and hard subtitles (`image_fetch.py`, `reddit_media_utils.py`, `reddit_service.py`, `Environment.py`)
+
+**The 1:12 video that had 4 seconds, and the recording that was stuck.** I found three ways for a video to come out shorter than it is,
+and closed each of them. I can't tell from here which of them happened to your two videos, only that each one gives exactly what you described:
+
+1. **The host closes the connection before it has sent the whole file.** Python's `urllib` says nothing about it (the read just ends),
+   so the cut file was taken for a complete one, and its header says the length of the whole video: Telegram shows "1:12" and plays
+   4 seconds. `image_fetch.py` now compares what was received with what the host said it would send (`Content-Length`); if it is less it
+   asks for the rest with a `Range` request (up to `MAX_RESUMES = 3` times), and if the rest can't be got the download fails
+   (`IncompleteDownloadError`), which is a failure that can go away: the post is tried again in the next run. This is in the download that
+   every file of the bot goes through, not only the Reddit ones. (It covers the ways that download with Python: the files of the video
+   and the picture alone. The playlist is read by ffmpeg itself: that is 2 and 3.)
+2. **ffmpeg leaves out a piece of a playlist that it can't get**, and makes the video without it (a picture that stops while the sound goes
+   on, or the other way round), saying only "Failed to open segment" as a warning, with a normal exit. `run_ffmpeg` now fails when it sees
+   that warning, so the bot goes on to the next way: the playlist, then the files of the video (picture, sound and captions as separate
+   files), then the picture alone (no sound, no subtitles; the error chat is told).
+3. **A last check of every video that is put together**: `check_video_length` measures how long the picture and the sound really last
+   (ffmpeg reads the stream to its end without decoding it, under a second) and refuses a video whose picture or sound is shorter than 90 %
+   of what Reddit says, less a margin of up to 2 seconds. A refused video is a failure that can go away, like 1.
+
+A video that fails 3 times (`MAX_MEDIA_FAILURES_PER_POST`) is left out of the post, and the error chat says why (15).
+
+**Hard subtitles** (`REDDIT_VIDEO_HARD_SUBTITLES`, True):
+
+- The subtitles that Reddit gives the video (the English ones if there are, otherwise the default ones, otherwise the first) are read by ffmpeg,
+  made into a script with the style of the bot (the font of the posters, white letters with a black edge, at the bottom in the middle, sized by the
+  shorter side of the picture) and **written on the picture**. The soft subtitle track that Round 12 added is not added any more.
+- Writing them means encoding the picture again (libx264, `veryfast`, crf 23, with a top for the bitrate so that the file fits in the 48 MiB that
+  Telegram takes). A video without subtitles is still only copied, in seconds.
+- So that a small host does not get stuck: only videos of up to **240 seconds** get their subtitles written (`BURN_IN_MAX_SECONDS`); of a video
+  that has subtitles only the qualities of up to 1280x720 are used; ffmpeg may take up to 420 seconds (`BURN_IN_TIMEOUT_SECONDS`). A longer
+  video is sent without subtitles. If writing them fails or takes too long, the video is made again without them, and the error chat says
+  `no subtitles: ...`.
+- `REDDIT_VIDEO_HARD_SUBTITLES=False` sends every video without subtitles (and without encoding).
+- The letters come from the fonts of the bot (`assets/fonts`: the one of the posters, and the Arabic and Devanagari ones); ffmpeg is told to use
+  no other, so it does not depend on the fonts of the host. Letters that none of them has (Japanese, for example) would probably show as boxes:
+  **not tested**.
+- It works with the ffmpeg of the system and with the one of `imageio-ffmpeg` (the one the bot uses when the host has none): the media tests ran
+  with ffmpeg 6.1.1 and with 9.0.2 (the one of the package), and both have what the subtitles need (libx264 and libass).
+- **How long the encoding takes on your host I could not measure** (here it is a few seconds for a short video). If a post with a subtitled
+  video takes too long, lower the limit or turn it off.
+
+### 10. GIFs are sent as GIFs (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
+
+> **Changed in Round 14:** more videos are GIFs (the short ones that have no sound, the `.gifv` links), a GIF is made no bigger than 1280 pixels, and it has a thumbnail (Round 14, 4 and 6).
+
+What Reddit calls a GIF can arrive in several forms. Zip 31 treated three of them as GIFs: a `.gif` link, a gallery picture of the type
+`AnimatedImage`, and a Reddit video that says `is_gif` (what Reddit makes of the GIFs that are uploaded to it: a video without sound). It did **not**
+treat as one:
+
+- the video that Reddit makes of a GIF that a post links to in another site (`reddit_video_preview`: imgur's .gifv, RedGIFs...), which went as a
+  normal video;
+- a gallery picture that is a GIF but is not marked `AnimatedImage` (its type is `image/gif`, or its address ends in .gif), which went as a photo;
+- and the file that was downloaded was never looked at: whether it was a GIF was decided by how its address ended, so a host that sends an mp4
+  for a .gif address, or a web page, was not noticed.
+
+I can't tell which of these your post was (I don't have its data); all of them are GIFs now.
+
+- Every form is a **GIF block**: a video without sound that has Telegram's "animated" mark and `autoplay` + `loop` in the block (that is what MTProto
+  has for what the Bot API calls an animation).
+- What a downloaded file is is decided by **its first bytes**, not by its address: a GIF is made a video without sound with ffmpeg (a GIF is heavy, and the
+  rich messages show videos; it is sent as it is if ffmpeg can't), an mp4 (what Reddit's preview host gives) is sent as it is, and anything else (a picture
+  that doesn't move, a web page of a host that blocks the bot) is "not a GIF": the next place is tried (8).
+- A GIF has its places too (8): its file, then the GIF and the video that Reddit made of it.
+- **Not verified: how the Telegram apps play it** (by itself, on a loop, or with a play button). That is the app's decision.
+
+### 11. The video of a YouTube link (and the other sites) (`reddit_media_utils.py`, `reddit_post_utils.py`, `reddit_service.py`, `requirements.txt`, `Environment.py`)
+
+> **Changed in Round 14:** 1080 pixels first (1080, 720, 480, 360), files of up to 150 MB (not 48), three ways of connecting before it gives up, and the new `YTDLP_COOKIES` (Round 14, 8 and 9).
+
+- A link post that shares a video of YouTube, Streamable, Vimeo, Dailymotion, Twitch or RedGIFs, and that Reddit shows as a video (its hint is
+  `rich:video`, or its oEmbed is a video; a channel or a playlist is a link), is now sent as **the video**, not as the link. The list of sites
+  is a fixed one (`VIDEO_LINK_HOSTS`), so that the address that goes to the downloader is always one of those sites and never a page that
+  someone made.
+- **yt-dlp** downloads it. It runs as a program of its own, so that it can be killed with everything it started if it hangs. The picture is
+  asked for as H.264 and the sound as AAC, up to 720 p; if the file is bigger than the 48 MiB that Telegram takes the next try is 480 p and then
+  360 p; the three together may take 420 seconds. A video that already is H.264 + AAC is only copied; any other is encoded again. Live streams and
+  videos of more than 600 seconds are not downloaded (`EXTERNAL_VIDEO_MAX_SECONDS`).
+- **If the video can't be downloaded** (it is gone or private, too long, too big, or the site does not let the bot) the post is sent with the
+  link, as before, and the error chat says why (15). It is not tried again later: it would fail the same.
+- **YouTube answers "Sign in to confirm you're not a bot" to many servers of hosting companies.** If your host is one of them the log and the
+  error chat say so, and the bot needs one of two settings: `YTDLP_COOKIES_FILE` (the path of a file with the cookies of an account, in the
+  Netscape format that yt-dlp reads; the bot uses a copy of it) or `YTDLP_PROXY` (the address of a proxy that YouTube does not block). I did not
+  test with the real YouTube, so I can't say whether your host needs them.
+- `requirements.txt`: `yt-dlp==2026.11.23` (pinned: the sites change often, so update it when YouTube stops working), `yt-dlp-ejs==0.8.0` and
+  `deno>=2.9.8` (YouTube needs a JavaScript runtime to be read; the `deno` package brings it, about 96 MB, and it is only used for YouTube). yt-dlp
+  and yt-dlp-ejs are changed together.
+- Tested with the real yt-dlp and the real ffmpeg against a fake site of videos here (qualities, sizes, errors, the cookies and the proxy
+  reaching yt-dlp, the folder it works in being removed), and the pip packages install together in this machine (Linux x86_64, Python 3.11).
+
+### 12. The media is shown whole (`reddit_post_utils.py`, `reddit_service.py`, `Environment.py`)
+
+> **Undone in Round 14 (zip 33):** `REDDIT_POST_MEDIA_LAYOUT` is `slideshow` by default again, and each picture of a slideshow is put whole in a box that has the shape of its frame (Round 14, 1). `stacked` is still there, and is the default of the posts that are a spoiler.
+
+- My reading of your screenshots (I can't see the app): a **slideshow** shows all its pages in a box of one size, and what does not fit it is cut
+  off until the picture is opened. The bot sent a post with more than one picture or video as a slideshow.
+- Now the default is `REDDIT_POST_MEDIA_LAYOUT=stacked`: every picture, video and GIF is a block of its own, **one under the other**, each at its
+  own size. `slideshow` goes back to the old way.
+- **A post with one picture or video was never a slideshow**, so nothing is different in how its message is built: it is one block. If a single
+  picture is still cut in your Telegram, tell me which app and the size of the picture: that would be how the app draws a block, which I can't
+  see or change from here. **Not verified in the apps** either way.
+
+### 13. The colour of the button with the link (`reddit_service.py`, `Environment.py`)
+
+> **Undone in Round 14 (zip 33):** `success` is back, and `default` was added: the default of the setting is `default|primary|danger|success` (Round 14, 2).
+
+In zip 31 I had added `success` to the colours of this button (the default of the setting was `primary|danger|success`); you only asked for primary
+and danger. Now `REDDIT_POST_BUTTON_STYLES` is `primary|danger` by default and **`success` is ignored** if it is in the setting (a setting with neither of
+the two is logged as an ERROR and both are used). The colour still changes with every post: the next colour of the setting, by the number of posts
+that were remembered (so it goes on after a restart), and never the colour of the post before. A single colour in the setting makes all of them that
+colour.
+
+### 14. The flair of the post, as a button (`reddit_post_utils.py`, `reddit_service.py`, `manage_message.py`, `Environment.py`)
+
+> **Changed in Round 14:** its colours are `default|primary|danger|success` now, so "never colourless" below is no longer true: `default` is a button that is sent with no style (Round 14, 2).
+
+- **Yes, Reddit gives it**: the flair of a post is in what the API sends (`link_flair_richtext`, in parts, or `link_flair_text`). The bot reads its text (the
+  emojis that a subreddit puts in it, written `:name:`, are left out). A post without a flair has no button.
+- It is the first thing under the title: a **small coloured button inside the message**, with the flair as its text (cut at 40 characters), like the New
+  and Beta buttons of your video. Its colour is one of `REDDIT_POST_FLAIR_STYLES` (`primary|danger|success` by default), chosen at random for each post,
+  and **never colourless** (a setting with none of the three is logged as an ERROR and all three are used).
+- **When it is tapped** the bot answers at once with a short message at the top of the chat, "this is a discussion post" (the flair in lower case; "this is a
+  post with a flair" if the text is empty), which goes away by itself, like the "New function - enjoy" of the menus (it is not an alert you have to close).
+- The button carries `rflair:<flair>` (cut at 64 bytes, which is what a button can have, never in the middle of a letter), so **nothing is kept**: it works after
+  a restart, in any chat where the message is, for anyone. `manage_callback` answers it before the bot looks at users, groups or the database, so it can't
+  be confused with a screen of the bot. Posts sent before this zip have no flair button.
+- **Not verified: that Telegram takes a button with data between the blocks of a rich message** (the other button of the message is a link; this is the first
+  one that the bot has to answer), how the button looks, and the message when it is tapped.
+
+### 15. Why these errors did not reach the error chat (`reddit_service.py`)
+
+The pictures that could not be downloaded were **warnings** in the log, and the post was still sent (without them). Nothing raised an error, and the error
+chat only gets errors: that is why the 404s were in your log and never in the chat.
+
+Now, when a post is sent with something left out (a picture or a video that could not be got, the subtitles of a video, the link instead of the video of
+YouTube) the bot sends **one message** to the error chat for that post, the same `report_error` that the other errors use:
+`Reddit post <short link> is sent with problems with its media:` and a line for each one, such as `photo 5 of 5 (<address without its query>): <what each place
+said>`, `video: no subtitles: ...`. The same post is not reported again for 24 hours (`REPORT_MEDIA_PROBLEMS_EVERY_SECONDS`), because it can be tried again
+in the next run, and a failure to report never stops the post. Tested with a fake bot; **not with your real error chat**.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/tg_compat/rich.py` (new) | Blocks -> Telethon TL, upload and sending of a rich message, the Telethon version check, GIF blocks |
+| `src/tg_compat/fast_telethon.py` (new) | FastTelethon: the upload of the gist, with the fallbacks |
+| `src/tg_compat/speedups.py` (new) | uvloop (`run`) and the startup line about the loop, cryptg and the uploads |
+| `src/utils/profile_photo_cache.py` (new) | The profile photos kept on disk |
+| `src/tg_compat/runtime.py`, `_bot.py`, `_types.py` | FastTelegramClient in use; sending of rich messages; the photo id and the direct download of a profile photo |
+| `main.py`, `resources/Environment.py`, `requirements.txt` | uvloop, the new settings, Telethon 1.45+, cryptg, uvloop, yt-dlp, yt-dlp-ejs, deno |
+| `src/service/reddit_service.py` | The ladder, the timeouts, the colours of the buttons, the description limit, the media policy (places, tries, hard subtitles, YouTube), the layout, the report to the error chat |
+| `src/utils/reddit_post_utils.py`, `reddit_markdown_utils.py`, `rich_message_utils.py` | The layout, the converter, the blocks and the 32,768 limit, the flair button, the places of the pictures, the GIFs and the videos of other sites |
+| `src/utils/reddit_media_utils.py` | `probe_video`, hard subtitles, the real length of a video, the places of a picture, GIFs by their first bytes, yt-dlp videos |
+| `src/utils/image_fetch.py` | A download that stops early is noticed, and the rest of the file is asked for |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | The daily-reward quote of /status in short lines |
+| `src/chat/manage_message.py` | The tap on the flair button is answered first |
+| `src/service/bounty_poster_service.py`, `src/chat/common/screens/screen_status.py`, `src/service/user_service.py` | Poster names, the style decided on the thread of the update, the timing lines, the photo from the cache |
+
+New settings (all optional): `ENABLE_FAST_UPLOAD` (True), `FAST_UPLOAD_MAX_CONNECTIONS` (20), `ENABLE_UVLOOP` (True),
+`PROFILE_PHOTO_CACHE_SIZE` (200), `REDDIT_POST_BUTTON_STYLES` (`primary|danger`), `REDDIT_POST_FLAIR_STYLES` (`primary|danger|success`),
+`REDDIT_POST_MEDIA_LAYOUT` (`stacked`), `REDDIT_VIDEO_HARD_SUBTITLES` (True), `YTDLP_COOKIES_FILE` and `YTDLP_PROXY` (both empty).
+Changed default: `REDDIT_POST_MAX_DESCRIPTION_LENGTH` 3000 -> 32768. Removed: `TELEGRAM_BOT_API_URL`.
+
+**Deploy:** `pip install -r requirements.txt` (Telethon 1.45+, cryptg, uvloop, yt-dlp, yt-dlp-ejs, deno). For `python:3.11-slim` of the Dockerfile pip has ready-made
+wheels of cryptg and uvloop (checked for x86_64 and aarch64), so nothing has to be compiled. yt-dlp and yt-dlp-ejs are plain Python; `deno` has a wheel with
+its program (installed here on x86_64). The Dockerfile has no ffmpeg of its own: the bot then uses the one that `imageio-ffmpeg` brings (tested, see 9).
+
+### Tested
+
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake (ffmpeg and yt-dlp are the real ones). Tests are not in the zip.
+
+- Reddit post: the layout and the limits (186 checks), the sending ladder and the media policy with a fake Telegram that fails in every way (287), the conversion
+  to Telethon's TL objects and the sending (199: the blocks are checked against the shapes of the specification, and the TL objects are serialized and read
+  back with Telethon's own code), the converter (196, and a fuzz test with fixed seeds), the posts from a link (102), the whole send of a post with real files
+  (114), the downloads (27), the media with real ffmpeg, the real yt-dlp and a fake v.redd.it and a fake site of videos (154 + 368: cut files, the playlist
+  with a piece that is missing, the subtitles on the picture, the 5th picture that is a 404, GIFs, the video of a link).
+- /status: the poster names (171), the profile photo and its cache (79), the poster on the real code with only Telegram fake (48), the caption under the poster (26).
+- FastTelethon and the speed-ups: 52 + 151 with a fake Telegram, and 68 + 68 (asyncio and uvloop) against Telethon's **real**
+  `MTProtoSender` and a fake Telegram that speaks real encrypted MTProto packets, in memory.
+- Older suites (rounds 8 to 11, group settings, bot rights, Pirate King, smoke test): all pass. **3060 checks in the last full run (25 suites), 0 failed.**
+- The suites that touch Telethon (rich 199, service 287, links 102, photo 79, speed-ups 52, FastTelethon 151, loopback 68 + 68) were run again with
+  **Telethon 1.46.0** in front of 1.45.0: all pass.
+- **Mutation checks:** I broke the code on purpose (in a copy) in 435 places and the tests must fail each time: all were caught. Two more changes of
+  that kind do not change what the code does (the name of a temporary file that is renamed at once, and a test that is repeated by the next line of code), and
+  are written down as such. The last formatting pass changed the text of 3 of the places, which were run again: caught. That pass left the code the
+  same (the syntax tree is identical in the 4 files it touched).
+- The 191 screens of the crawl, before and after: the same texts, buttons, colours and errors (the same 2 screens fail in both, because of the
+  data of the test), except the daily-reward quote of /status, which is in short lines, and one line of a screen that says "0 seconds" or "1 second" by the
+  time of the run.
+- black: it reports nothing in the new code (the only hunks it reports are ones that zip 30 already had; the black of this machine is not the one of the
+  project, so only the files that were clean are reformatted); pyflakes: nothing new; the files compile with Python 3.11, 3.12 and 3.13.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram.** That the rich message in the form of Telethon's TL objects is accepted (with the block that closes, the
+  stacked media, the GIF blocks, the spoilers, the coloured buttons, **the button with data of the flair**, and a message of 32,768 characters), and how it looks
+  (the poster of /status in a private chat, the media shown whole, the flair button and the message when it is tapped, a GIF), is not checked. The two shorter
+  versions and the old form are for what Telegram refuses; the log says which one was used (`Telegram did not take the rich message ...`).
+- **FastTelethon with Telegram's real data centres** (the connections that Telegram takes for a bot, and its flood waits for 20 of them). If you see
+  flood waits in the log on big uploads, put `FAST_UPLOAD_MAX_CONNECTIONS` lower. A poster or a picture never opens a new connection.
+- **How fast /status is on your host**, and what uvloop and cryptg add: not measured. Send the two timing lines if it is still slow.
+- **Reddit:** there is no network from here, so the posts, the galleries, the 404s, the videos with sound and subtitles, and the spoilers were tested with fake
+  Reddit data. **I can't tell why the files of your two posts were a 404**; the bot now tries every other place that Reddit gives.
+- **YouTube:** not tested for real. If it asks the bot to sign in, set `YTDLP_COOKIES_FILE` or `YTDLP_PROXY` (11).
+- **How long the hard subtitles take to encode on your host**, and the letters that the fonts of the bot don't have (9).
+- The Render build itself: the Dockerfile was not built (the wheels of cryptg, uvloop and deno for Python 3.11 exist).
+
+## Round 14 (Dec 2 to Dec 6): the slideshow again with every picture whole, GIFs as GIFs, videos with their sound and a thumbnail, the best quality of every media, the spoiler gallery, and the default colour
+
+This is zip 33: **all the files that changed against zip 32** (7 files of the code and these notes), so it replaces zip 32. **It undoes parts of Round 13**
+because you asked for that: its items 7 (the quote of /status in short lines), 12 (the media one under the other) and 13 (no `success` on the button with the link).
+Each of them says so where it is, in Round 13.
+
+What you asked, in the order of your messages:
+
+1. (Dec 2) "Why didn't it show like a slideshow, and shows like a collage?": the media of a post with more than one are a slideshow again, and are shown whole.
+2. (Dec 2) `success` back in the colours of the button with the link of the post.
+3. (Dec 2) The new way of showing the whole wanted poster of /status "sucks": back to how it was.
+4. (Dec 2) A post that shares a YouTube link is still sent as the link, and not as the video.
+5. (Dec 2) A Reddit post that is a GIF ("SICK Entrance") was sent as a video: it must be a GIF block, like the ones of your test bot.
+6. (Dec 2) The media and the subtitles are still cut until they are opened.
+7. (Dec 2, Dec 3) The video plays and has hard subtitles but **has no audio track** (VLC shows none either).
+8. (Dec 2) A good thumbnail for a video, not a blank block.
+9. (Dec 3) Always download the media of Reddit in the highest quality that it has.
+10. (Dec 4) A post of r/OnePiece with three pictures and a description under a spoiler tag was sent with no media and with its description **not** under the spoiler
+    (a post with one media and a spoiler was right).
+11. (Dec 4) Add the default colour to the colours of the flair button and of the button with the link. (Dec 5, with the screenshot of "Telegram Button Types Demo":
+    "I meant this colour has default. Don't assume colourless has default".)
+
+### What a post looks like now
+
+```
+# **Title of the post**              heading 1, bold, not a link
+
+[ Discussion ]                       the flair of the post, if it has one: default, primary, danger or success, at random
+
+[ picture ][ picture ][ picture ]    more than one media: a slideshow, swiped sideways, each picture whole inside its frame (see 1)
+                                     a post that is a spoiler: one under the other, each under Telegram's spoiler (see 1)
+[ video, with its first frame ]      a video has a thumbnail (see 6) and its sound (see 5); a GIF is a GIF block (see 4)
+
+> Show Description                   a block that opens and closes; it arrives closed
+
+          [ Reddit Post Link ]       centred; default, primary, danger or success, a different one in each post
+```
+
+Everything else is as in Round 13 (no quote, no subreddit name, no #Reddit, the address of the page of a link post, a spoiler covers the media, the description
+and the address; the post without a description has no block).
+
+### 1. A slideshow again, with every picture whole (`reddit_media_utils.py`, `reddit_service.py`, `Environment.py`)
+
+- Round 13 (12) put the media one under the other, which is what you called a collage. `REDDIT_POST_MEDIA_LAYOUT` is `slideshow` by default again (`stacked` goes back
+  to the other one).
+- **Why the pictures were cut in a slideshow** (my reading of your screenshots; I can't see the app): Telegram shows every page of a slideshow in a frame that is as wide
+  as the message and of one height (about 290 x 310 dp in a phone of 360 dp), fills the frame with the picture and cuts what goes out of it: the sides of a wide
+  picture, the top and the bottom of a tall one, until it is opened.
+- **What the bot does now** (`fit_photo_to_slideshow`, only for the photos of a slideshow): the picture is put in the middle of a box that has the shape of that frame
+  (`SLIDESHOW_FRAME_ASPECT = 0.935`) and takes at most 94 % of it (`SLIDESHOW_SAFE_SHARE`), so that a phone that cuts a little more than another one cuts what is around
+  the picture, and not the picture. What is around it is a very small copy of the same picture, made as big as the box, blurred and a little darker
+  (`SLIDESHOW_BACKGROUND_BRIGHTNESS = 0.8`). **The picture keeps all of its pixels.** One that is about the shape of the box already (0.9 to 1.0) is sent as it is. One that is very long is first made smaller so that its
+  box is not over what Telegram takes of a photo (the two sides together 9,800 pixels).
+- **A video and a GIF in a slideshow are not put in a box**, only the photos: the one that has not the shape of the frame can be cut by it.
+- A post with one media is what it was (one block, the media as it is).
+- **A post that is a spoiler** has its own setting, `REDDIT_POST_SPOILER_MEDIA_LAYOUT` (new, `stacked` by default): each picture is a block of its own under Telegram's
+  spoiler, one under the other. It is `stacked` because **I don't know that Telegram draws the cover of a spoiler on the pictures inside a slideshow**; if it does,
+  put `slideshow`. A spoiler post with one media follows the normal setting (there is nothing to stack).
+- **Not verified in the apps**: that the box has the shape of your frame (a phone with another width cuts a little of the box, which is only what is around), and
+  how the spoiler is drawn in a slideshow. If a picture is cut in a phone, tell me the app and the size of the picture.
+
+### 2. The colours of the buttons: `success` is back, and `default` (`reddit_service.py`, `Environment.py`)
+
+- `REDDIT_POST_BUTTON_STYLES` is `default|primary|danger|success` (it was `primary|danger`): the button with the link has the next one of them in each post (by the
+  number of posts remembered, so it goes on after a restart), never the one of the post before.
+- `REDDIT_POST_FLAIR_STYLES` is `default|primary|danger|success` (it was `primary|danger|success`, and Round 13 said "never colourless"): one at random for each post.
+- **What `default` sends.** Telegram has **no** style that is called default. The Bot API says of the style of a button: "danger, success or primary" (a button of a rich message
+  can also have "link", which it describes as "shown as a regular link without borders", only for callback buttons) and "if omitted, an app-specific style is used". So `default`
+  is **a button that is sent with no style at all**: the one that the app draws when it is not told one. `link` is never sent (it is the one without borders, which is
+  not what the bot calls default). The style is left out; the bot does not send an empty style object.
+- **Not verified: that this is the circled pill of your demo.** From your screenshot it is a button with a light blue tint, and a button with no style is what a bot has to
+  send to get the one that the app draws by itself, but I can't see your phone. If it is not the one, tell me what the demo bot sends for that button and I change it.
+- Other words in the settings: `default`, `primary`, `danger`, `success`, in any case, separated by `|`; any other word is ignored, and a setting with none of them is logged
+  as an ERROR and all four are used.
+
+### 3. /status: the daily-reward quote is not wrapped any more (`phrases_en.py`, `phrases_fa.py`)
+
+The two files are the same, byte for byte, as in zip 31 (the quote of the reward in the line that the game had). The caption of the poster is longer again, so **in a private chat the
+poster of /status can be cut at the top and the bottom again, as in your screenshot of Nov 26** (groups were fine: Round 13, 7). You said to revert it, so I did, and I
+did not look for another way.
+
+### 4. GIFs (`reddit_post_utils.py`, `reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
+
+- **I don't have the data of your post, so I can't say why it was a video.** What I changed is every way in which a GIF of Reddit can be taken for a video, and the log
+  now says what Reddit sent: `Reddit post <link>: reddit says post_hint=..., is_video=True, spoiler=False, ..., media.reddit_video(is_gif=False, has_audio=False, 480x270, 3s),
+  variants=gif+mp4; sent as animation (video of reddit, no sound)` (no address is in it, only the host and the kind of page). If a GIF is a video again, send me that line.
+- **What is a GIF.** As in Round 13: a `.gif` link, a picture of a gallery that is animated, and a video of Reddit that says `is_gif`. **New in this round**: a video of Reddit that says
+  it has **no sound** and lasts **30 seconds or less** (`SILENT_GIF_MAX_SECONDS`) is one **whatever Reddit calls it**; the video that Reddit made of a link (`reddit_video_preview`) is
+  one when Reddit says so, **or** when it made a GIF or an mp4 of it (`variants`), **or** when it is that short (before, only when it said so); a link to a **`.gifv`** (imgur) is one: the
+  `.mp4` of the same address, then the copies that Reddit made of it, then the `.gif`; and a link to a GIF in a site that the bot doesn't download from (giphy, tenor) is one, from the copies
+  that Reddit made of it.
+- A file that was taken for a GIF and has **sound** is a video (it is changed when the file is made).
+- It is sent as a **GIF block**: a video without sound, with the "animated" mark in the file and `autoplay` + `loop` in the block (as in Round 13, 10).
+- **`fit_animation`: a GIF is made no bigger than 1280 pixels on its longest side** (`ANIMATION_MAX_SIDE`, even sides, no sound, its shape kept; one that is smaller is not touched).
+  This is **my assumption** that the apps of Telegram show as a GIF only a video that is not bigger, and one that is bigger as a video; **I could not check it against a source**. It is the
+  one media that is sent smaller than Reddit has it (see 8): if you want the full size, raise the constant.
+- **Not verified: how the apps draw it** (the centred "GIF" mark, autoplay, loop), and whether any of this is what was wrong with your post.
+
+### 5. Videos with their sound (`reddit_media_utils.py`)
+
+What I know: your recording had the picture and the hard subtitles and no audio track, in VLC too, so the file that was sent had none. **I can't tell from here why**: I can't reach
+Reddit, and the video I tried it with is not yours. What I changed:
+
+- **The files of the video come first, the playlist second** (`_get_video_ways`), and the picture alone is the last. The files are the picture and the sound that the
+  manifest of the video (DASH) names, `DASH_*` and `CMAF_*` alike, and the subtitles; the manifest is what says where the sound is, and **it is believed over the `has_audio`
+  that the post says** (a video that is sent without the sound that it has is the one that is noticed).
+- **A way that can't place the sound that the video has does not send a video without it**: the files way says "the sound of the video was not found" and the playlist is tried; and every
+  video that was put together is checked for an audio track (`_check_sound`), and refused if it was told to have one and has none.
+- The picture alone is sent only when both ways fail, and it says so: `sent without sound and subtitles (<why>)` in the error chat, and a WARNING in the log.
+- **One WARNING for each video that had a problem, not one for each way**: either "the way that comes first failed, it was made through its playlist (<why>)" or
+  "goes without sound and subtitles (<why>)". What goes right is INFO.
+- **The manifest** (`parse_dash_manifest`, `_read_dash_manifest`): it is the page `DASHPlaylist.mpd` of the video (the address that the post gives, or the one made from the id of the video). It lists
+  the picture in each quality, the sound and the captions, each by the name that it has. The bot takes from it where the sound is, which qualities there are (a quality that it lists is tried even
+  when the file that the post gives is gone), and the captions (the English ones first, then the name that they have always had). A text that has definitions in it (`<!DOCTYPE`, `<!ENTITY`) is refused,
+  only the first MiB of it is read, and a manifest that can't be got or can't be read is one line of INFO in the log and the names that the sound has had are tried, as before this round.
+- **Not verified: that this gives sound to your video.** Tested with real ffmpeg on videos that have the structure of Reddit's (manifest, DASH and CMAF names, a playlist with its sound
+  and its captions, files that are missing), and against a fake server whose manifest names the sound and the pictures with names that nothing would have guessed. **The manifests of the tests are ones
+  that I made in the shape that Reddit's have as I know it: I could not get a real one from here.**
+
+### 6. The thumbnail of a video and of a GIF (`reddit_media_utils.py`, `reddit_service.py`, `rich.py`)
+
+- `make_video_thumbnail` takes a frame at 10, 30, 50 and 70 % of the video, leaves out the ones that are dark (brightness under 25) or white (over 235) and uses the one with the most
+  contrast. If all of them are dark or white, the first frame that could be taken is the thumbnail, and not none. It is a JPEG of 320 pixels at most and 200 KB at most (what Telegram takes).
+- `rich.py` uploads it after the video and gives it as the `thumb` of the media that Telegram is asked to make of the video, for the videos and for the GIFs (not for the photos).
+- **A thumbnail that can't be made or uploaded is not a reason to lose the post**: the video is sent as it was (a blank block until it plays) and the log says so (WARNING).
+  A thumbnail that never gets uploaded gives up after the time of a request.
+- **Not verified: how the apps show it.**
+
+### 7. Media that was not read, and posts that are not whole (`reddit_post_utils.py`, `reddit_service.py`)
+
+Your post of three pictures under a spoiler (10): no media, and the description not covered. A post that has **neither its pictures nor its spoiler flag** is one that reddit sent
+without all of its data, which is what a list of posts can do. I can't see the post, so **this is my best explanation, not a finding**; it fits both of the things that you saw, and a
+post with one media was right. What changed:
+
+- **The post of a timer is read again from its own page before it is sent** (`_reload_post`, as the posts of a link were), and the two are compared; **what the list and the page
+  say differently is in the log** (`the list said 0 media and its page says 3, spoiler, the page is used (the list: ...)`). If the page can't be got, the list is used.
+- A post is a spoiler if the page **or** the list says so, or if reddit gave it the thumbnail `spoiler` (`_is_spoiler`).
+- **A gallery whose data is not whole**: a picture that reddit sent no data of is sent from `i.redd.it/<id>` (a picture that has failed or was taken down is left out); a gallery
+  with no list of its pictures has the ones that reddit sent the data of; the pictures that are in the text of a post (`![img](id)`, `![gif](id)`, up to 10) are its media when it has
+  no other.
+- **A post that reddit says has media and none could be read** (`a gallery of 3 pictures`, `a video of reddit`) is no longer sent without it in silence: it is **not sent yet**, the error
+  chat is told what reddit sent (`media_shape`, with no addresses), and it is tried again in the next runs, up to `MAX_MEDIA_FAILURES_PER_POST = 3`, and then sent without the media.
+- **Not verified: that this is what happened to your post.** The line `Reddit post <link>: reddit says ...; sent as ...` and the report of the error chat are what say it, if it happens again.
+
+### 8. The best quality of every media (`reddit_media_utils.py`, `Environment.py`)
+
+- **Pictures**: the biggest copy that Reddit has; saved as a JPEG at quality 95 first (`PHOTO_SHRINK_STEPS`), with the colours of every pixel from quality 90 on (before they were of one pixel in
+  four), and made smaller **only** if Telegram would not take it (10 MB, or the two sides together over 10,000 pixels), and then in steps that lose the least.
+  A grainy photo made the best encoder fail (`broken data stream`: it needs a buffer of its own guess): `_save_jpeg` saves it with the plain encoder then (a file a little bigger) and not
+  with a failure. That would have lost such pictures in production; it was found by a test with a picture of noise.
+- **Videos**: the best quality of the video that fits in what Telegram takes; `MAX_VIDEO_BYTES` is 150 MB (it was 48). Subtitles are written on the picture by encoding it again, at CRF 18
+  (it was 23) and up to **1080p for a video of 150 seconds or less** (`BURN_IN_MAX_PIXELS`); a longer one is encoded at 720p at most (`BURN_IN_LONG_VIDEO_PIXELS`), so that a small host does it in
+  the time that it has. A video with no subtitles is not encoded again.
+- **Videos of other sites** (YouTube...): 1080, 720, 480 and 360 pixels (`EXTERNAL_VIDEO_HEIGHTS`, it was 720, 480, 360), the next one if the file is too big.
+- **The one exception is the GIF** (4): at most 1280 pixels.
+- **Not verified: how long the encoding takes at 1080p on your host.** If it is too slow, `REDDIT_VIDEO_HARD_SUBTITLES=False` sends the video as it is.
+
+### 9. The video of a YouTube link (`reddit_media_utils.py`, `reddit_service.py`, `Environment.py`)
+
+- Your log had `SSL: UNEXPECTED_EOF_WHILE_READING` for the video of YouTube: the connection was cut while it was being made, which is what a **network that blocks the site** does, and not what the bot
+  can go around. What it does now before it gives up: **three ways of connecting, one after the other** (`EXTERNAL_CONNECTION_WAYS`): the default one; IPv4 only (a host whose IPv6 goes nowhere);
+  and the way a browser connects (`--impersonate chrome`, which needs `curl_cffi`, optional in `requirements.txt`). The way that works is the one that the next qualities use. What counts as
+  "the connection was cut" is wide on purpose: SSL, reset, refused, timed out, 403, 429 and 5xx.
+- If every one of them is cut the error chat says it plainly: `the connection to the site was cut every time that it was made (<ways>), which is what a network that blocks the site does
+  ... set YTDLP_PROXY to a proxy that the site lets through, or run the bot where it is not blocked`, and the post is sent with the link (as in Round 13, 11: it is not tried again).
+- **New: `YTDLP_COOKIES`**, the text of the file of cookies (Netscape format), **for a host where a file can't be put** (Hugging Face Spaces: put it in a secret). It is used when there is
+  no `YTDLP_COOKIES_FILE` or the file can't be read; it is written to a file that only the bot can read, in the folder of the download, which is removed at its end; **it is never written to
+  the log, the error chat or these notes**. A text with its lines joined with `\n` or its tabs made spaces is put back in the shape that yt-dlp reads.
+- **Not verified: that YouTube lets your host through** (with a way that is not cut, or with cookies or a proxy). Only a proxy can help a network that blocks it.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/utils/reddit_media_utils.py` | The slideshow box, `_save_jpeg`, the quality (JPEG, CRF, 1080p), the GIF size, the thumbnails, the video ways (files first, with the manifest of the video), the check of the sound, one warning for each video, the ways of connecting of yt-dlp, `YTDLP_COOKIES` |
+| `src/utils/reddit_post_utils.py` | Which video is a GIF, `.gifv`, the pictures that are in the text, the galleries that are not whole, the spoiler by its thumbnail, `unread_media` and `media_shape`, the log line of what Reddit says |
+| `src/service/reddit_service.py` | The layout (and the one of the spoilers), the colours with `default`, the post read again from its page, the media that was not read, `_fit_media` and `_make_thumbnails` |
+| `src/tg_compat/rich.py` | The thumbnail of a video and of a GIF: uploaded after it and given as its `thumb`, without it if it fails |
+| `resources/Environment.py` | The new settings and the new defaults (below) |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | The daily-reward quote of /status, as in zip 31 |
+
+Settings: **new** `REDDIT_POST_SPOILER_MEDIA_LAYOUT` (`stacked`) and `YTDLP_COOKIES` (empty). **Changed defaults**: `REDDIT_POST_MEDIA_LAYOUT` `stacked` -> `slideshow`,
+`REDDIT_POST_BUTTON_STYLES` `primary|danger` -> `default|primary|danger|success`, `REDDIT_POST_FLAIR_STYLES` `primary|danger|success` -> `default|primary|danger|success`.
+No new package: `requirements.txt` is as in zip 32.
+
+### Tested
+
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake (ffmpeg, yt-dlp and Pillow are the real ones). Tests are not in the zip.
+
+- **The last full run: 30 runs (28 suites, and the loopback one in asyncio and in uvloop), 3,590 checks, 0 failed.** Its first try had one failed check, in my test of the colours of the flair
+  and not in the bot: the test looked at the first 10 posts of a list (that is all that a run looks at) and expected each of the four colours in them, which chance gives only 78 times in 100.
+  Now the draw goes through the colours one after the other in the test, and the real draw is checked on its own with 160 draws; that suite ran 6 times in a row after it, 0 failed.
+- New in this round: the saving of the pictures, the box of the slideshow, the thumbnails, the GIF size, the check of the sound, `_fit_media` and `_make_thumbnails` (132 checks);
+  the thumbnail in the rich message, with the fake Telegram that checks the TL objects (25); the spoiler, the galleries that are not whole, the media that was not read, the
+  re-reading of the post, the layout of the spoilers, also for a message that is sent with none asked for (119); **the manifest of a video** (103): its parser (in several shapes, with the names
+  that are relative to each level, the heights, the order, what is refused), its reading, and the video put together from the files that it names, against a fake server; **the last lines
+  that no test ran** (58): the video that Reddit says a post has and that could not be read, a post with no id, a GIF whose video has sound, a picture that can't be fitted to a slideshow,
+  a video that ends before the place where its thumbnail is taken, frames that are too big or are not made, a GIF that ffmpeg makes into nothing. The media suites (167 + 394) were changed for
+  the order of the ways, the 1080p, the heights of yt-dlp, the single warning and the cookies of a setting.
+- Colours: the `default` button is checked **on the wire**: the TL object of the button has no style (and never an empty one), for the link and for the flair, with the settings in every case.
+- The 9 suites that touch Telethon, and the loopback one in asyncio and in uvloop, were run again with **Telethon 1.46.0** (the run of the project is with 1.45.0; `requirements.txt` still says
+  `>=1.45,<2.0`): 11 runs, 1,328 checks, 0 failed.
+- **Coverage** (`coverage` with branches, the 17 suites that exercise the changed code): of the 672 statements that this round changed in the 5 files of code, **94 were run by no test** when I first looked,
+  and nearly all of them were the reading of the manifest: a whole path that **had no test at all**. The same was true of `YTDLP_COOKIES` (the cookies kept in a setting), which my first lists of
+  breakages had not noticed. Both have tests now, and so do the last 20 lines (the "almost never" cases): **every changed statement is run by a test, and so is every branch of the changed lines.**
+- **Mutation checks:** 18 lists, **623 deliberate breakages of the code** (a condition turned off, a limit changed, a line left out, two things swapped), each one checked to apply exactly once and
+  to compile. **All of them are noticed by the tests**, except 2 that no test can tell and that are written in the list with their reason (the name of a temporary file that is renamed at once, and a
+  line that leaves out the same two files as the next one). Several were missed the first time and made me add checks, never change the bot: the manifest list missed 2 (a `.vtt` name that the type of its
+  group hid, and a size that the check after it hid: the test now counts how often a video is put together), the cookies of a setting missed 5, and one breakage had silently moved to another
+  function when code was inserted above it (found by scanning where each one lands).
+- Lint: **pyflakes** says the same 5 things as for zip 32 (f-strings without a placeholder in `phrases_*`, which this round did not touch); **black** (24.4.2) leaves the 4 other changed files
+  as they are, and wants the same 15 lines of `Environment.py` changed as it did for zip 32 (none of them is something this round wrote); **compile** is fine on Python 3.11, 3.12 and 3.13.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram, Reddit or YouTube** (the sandbox has no network to them). So **not verified**: how the slideshow, the box around each picture, the GIF block,
+  the thumbnails and the buttons (the `default` one above all) look in your app; whether Telegram shows the cover of a spoiler on the pictures of a slideshow; that a style-less button is
+  the circled pill of your demo.
+- **The real data of your two posts** (the GIF of "SICK Entrance", the gallery under a spoiler): I don't have them. What I changed covers every way I found for each of the two things that you saw,
+  but I can't say which one happened. The log line `reddit says ...; sent as ...` and the report to the error chat tell it the next time.
+- **Whether the sound comes now**, on your host and with your videos (5; the manifest of a real video of Reddit was never read by the bot or by me: only manifests that I made), and whether 1280 pixels is what the apps want for a GIF (4).
+- **Whether YouTube lets your host through** (9), how long the encoding at 1080p takes there (8), and the timing of the subtitles at that size.
+- **A single picture with its subtitles cut** (the Nami and Akainu one of your 4th screenshot): I can't explain it, and the bot sends a single picture as it is, in one block. How the app draws
+  a block is not something that the bot controls.
+- The poster of /status in a private chat can be cut again (3).
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order
@@ -2173,6 +4564,10 @@ of how likely they are to matter in practice:
 - **Chat admin/membership checks** (`is_chat_admin`, `user_is_chat_member`)
   use Telethon's `get_permissions()`. This is Telethon's documented,
   standard way to do this, but wasn't testable against a live chat here.
+- **Rich messages (the Reddit posts) are sent over MTProto with Telethon 1.45 or newer** (Round 13). With an older Telethon the
+  rich message fails at once and the posts are sent the old way (media with a caption, or text). None of this was sent to the real
+  Telegram from here: if the log shows `Telegram did not take the rich message of reddit post ...`, send me that line (the post
+  itself is still sent, in a shorter version or the old form).
 
 None of these affect the core game loop (sending/editing messages and
 keyboards, callback queries, commands, group admin actions, scheduled jobs) -

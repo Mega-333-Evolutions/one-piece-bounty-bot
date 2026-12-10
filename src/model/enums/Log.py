@@ -153,6 +153,60 @@ class Log(ListPage):
         """
         pass
 
+    def get_stats_item_belly(
+        self,
+        item: BaseModel | None,
+        belly: int | None,
+        name: str | None = None,
+        mention: str | None = None,
+    ) -> str:
+        """
+        Get a statistics line that points to one item of the log with its belly (e.g. the fight
+        with the max belly won), so it is a link to that item and, if there is a name or a mention,
+        who or what it was against. A user that has no such item (e.g. never lost a fight) gets
+        "no value" and not an error, as the statistics of a log are not the same for everyone
+
+        A mention is a link itself (a link to the user) and Telegram does not allow a link inside a
+        link: put inside the link of the item, the mention would take the link apart and show the
+        address of the item as text. So a plain text name goes inside the link of the item, with
+        the belly, and a mention goes after it
+
+        :param item: The item, None if the user has none
+        :param belly: The belly of the item
+        :param name: Who or what the item was against, as a plain text (no link in it)
+        :param mention: Who the item was against, as a mention of the user
+        :return: The text for the line
+        """
+
+        if item is None:
+            return phrases.LOG_STATS_NO_VALUE
+
+        belly_text = get_belly_formatted(belly)
+        deeplink = self.get_deeplink(item.id)
+
+        if mention is not None:
+            return phrases.LOG_STATS_ITEM_BELLY_MENTION.format(belly_text, deeplink, mention)
+
+        if name is None:
+            return phrases.LOG_STATS_ITEM_BELLY.format(belly_text, deeplink)
+
+        return phrases.LOG_STATS_ITEM_BELLY_NAME.format(belly_text, name, deeplink)
+
+    @staticmethod
+    def get_stats_name_count(name: str | None, count: int) -> str:
+        """
+        Get a statistics line with who or what and how many times (e.g. the most fought user)
+
+        :param name: Who or what, None if there is none (e.g. no fights)
+        :param count: How many times
+        :return: The text for the line
+        """
+
+        if name is None or not count:
+            return phrases.LOG_STATS_NO_VALUE
+
+        return phrases.LOG_STATS_NAME_COUNT.format(name, count)
+
     def get_item_button_style(self) -> ButtonStyle | None:
         """
         Get the semantic button style for the current log item.
@@ -335,14 +389,21 @@ class FightLog(Log):
             get_belly_formatted(
                 self.object.get_total_belly_won_or_lost(self.user, GameStatus.LOST)
             ),
-            get_belly_formatted(max_won_fight.belly),
-            max_won_fight.get_opponent(self.user).get_markdown_mention(),
-            self.get_deeplink(max_won_fight.id),
-            get_belly_formatted(max_lost_fight.belly),
-            max_lost_fight.get_opponent(self.user).get_markdown_mention(),
-            self.get_deeplink(max_lost_fight.id),
-            most_fought_user.get_markdown_mention(),
-            most_fought_count,
+            self.get_stats_item_belly(
+                max_won_fight,
+                max_won_fight and max_won_fight.belly,
+                mention=max_won_fight
+                and max_won_fight.get_opponent(self.user).get_markdown_mention(),
+            ),
+            self.get_stats_item_belly(
+                max_lost_fight,
+                max_lost_fight and max_lost_fight.belly,
+                mention=max_lost_fight
+                and max_lost_fight.get_opponent(self.user).get_markdown_mention(),
+            ),
+            self.get_stats_name_count(
+                most_fought_user and most_fought_user.get_markdown_mention(), most_fought_count
+            ),
         )
 
     def get_emoji_legend_list(self) -> list[EmojiLegend]:
@@ -463,10 +524,8 @@ class DocQGameLog(Log):
             get_belly_formatted(
                 self.object.get_total_belly_won_or_lost(self.user, GameStatus.LOST)
             ),
-            get_belly_formatted(max_won_game.belly),
-            self.get_deeplink(max_won_game.id),
-            get_belly_formatted(max_lost_game.belly),
-            self.get_deeplink(max_lost_game.id),
+            self.get_stats_item_belly(max_won_game, max_won_game and max_won_game.belly),
+            self.get_stats_item_belly(max_lost_game, max_lost_game and max_lost_game.belly),
         )
 
     def get_item_button_style(self) -> ButtonStyle | None:
@@ -614,16 +673,23 @@ class GameLog(Log):
             get_belly_formatted(
                 self.object.get_total_belly_won_or_lost(self.user, GameStatus.LOST)
             ),
-            get_belly_formatted(max_won_game.wager),
-            max_won_game.get_name(),
-            self.get_deeplink(max_won_game.id),
-            get_belly_formatted(max_lost_game.wager // 2),
-            max_lost_game.get_name(),
-            self.get_deeplink(max_lost_game.id),
-            most_challenged_user.get_markdown_mention(),
-            most_challenged_count,
-            most_played_game.get_name(),
-            most_played_count,
+            self.get_stats_item_belly(
+                max_won_game,
+                max_won_game and max_won_game.wager,
+                max_won_game and max_won_game.get_name(),
+            ),
+            self.get_stats_item_belly(
+                max_lost_game,
+                max_lost_game and max_lost_game.wager // 2,
+                max_lost_game and max_lost_game.get_name(),
+            ),
+            self.get_stats_name_count(
+                most_challenged_user and most_challenged_user.get_markdown_mention(),
+                most_challenged_count,
+            ),
+            self.get_stats_name_count(
+                most_played_game and most_played_game.get_name(), most_played_count
+            ),
         )
 
     def get_emoji_legend_list(self) -> list[EmojiLegend]:
@@ -739,16 +805,8 @@ class BountyGiftLog(Log):
         highest_sent_gift = self.object.get_highest_belly_sent_or_received(
             self.user, BountyGiftRole.SENDER
         )
-        highest_sent_user, highest_sent_amount = (
-            highest_sent_gift.receiver,
-            highest_sent_gift.amount,
-        )
         highest_received_gift = self.object.get_highest_belly_sent_or_received(
             self.user, BountyGiftRole.RECEIVER
-        )
-        highest_received_user, highest_received_amount = (
-            highest_received_gift.sender,
-            highest_received_gift.amount,
         )
         most_sent_user, most_sent_amount = self.object.get_top_givers_or_receiver(
             self.user, BountyGiftRole.SENDER
@@ -765,16 +823,31 @@ class BountyGiftLog(Log):
             get_belly_formatted(
                 self.object.get_total_belly_sent_or_received(self.user, BountyGiftRole.RECEIVER)
             ),
-            get_belly_formatted(highest_sent_amount),
-            highest_sent_user.get_markdown_name(),
-            self.get_deeplink(highest_sent_gift.id),
-            get_belly_formatted(highest_received_amount),
-            highest_received_user.get_markdown_name(),
-            self.get_deeplink(highest_received_gift.id),
-            most_sent_user.get_markdown_mention(),
-            get_belly_formatted(most_sent_amount),
-            most_received_user.get_markdown_mention(),
-            get_belly_formatted(most_received_amount),
+            self.get_stats_item_belly(
+                highest_sent_gift,
+                highest_sent_gift and highest_sent_gift.amount,
+                highest_sent_gift and highest_sent_gift.receiver.get_markdown_name(),
+            ),
+            self.get_stats_item_belly(
+                highest_received_gift,
+                highest_received_gift and highest_received_gift.amount,
+                highest_received_gift and highest_received_gift.sender.get_markdown_name(),
+            ),
+            (
+                phrases.LOG_STATS_NAME_BELLY.format(
+                    most_sent_user.get_markdown_mention(), get_belly_formatted(most_sent_amount)
+                )
+                if most_sent_user is not None
+                else phrases.LOG_STATS_NO_VALUE
+            ),
+            (
+                phrases.LOG_STATS_NAME_BELLY.format(
+                    most_received_user.get_markdown_mention(),
+                    get_belly_formatted(most_received_amount),
+                )
+                if most_received_user is not None
+                else phrases.LOG_STATS_NO_VALUE
+            ),
         )
 
     def get_item_button_style(self) -> ButtonStyle | None:
@@ -854,6 +927,9 @@ class NewWorldPirateLog(Log):
         super().__init__(LogType.NEW_WORLD_PIRATE, only_by_boss=True, has_stats=False)
 
         self.object: User = User()
+        # The ids of the pirates who can become the Pirate King in the next leaderboard, got once
+        # for the whole list, when the first button needs them
+        self.pirate_king_candidate_ids: set[int] | None = None
 
     def set_object(self, object_id: int) -> None:
         self.object: User = User.get(User.id == object_id)
@@ -874,6 +950,20 @@ class NewWorldPirateLog(Log):
         return phrases.NEW_WORLD_PIRATE_LOG_ITEM_TEXT.format(
             self.object.get_markdown_mention(), get_belly_formatted(self.object.bounty)
         )
+
+    def get_item_button_style(self) -> ButtonStyle | None:
+        """
+        A pirate who can become the Pirate King in the next leaderboard (the Pirate King and the
+        Emperors of the current one, and the Warlords and Legendary Pirates of it whose status
+        ends before the next leaderboard) is in green. The others have no colour
+        """
+
+        from src.service.leaderboard_service import get_next_leaderboard_pirate_king_candidate_ids
+
+        if self.pirate_king_candidate_ids is None:
+            self.pirate_king_candidate_ids = get_next_leaderboard_pirate_king_candidate_ids()
+
+        return ButtonStyle.SUCCESS if self.object.id in self.pirate_king_candidate_ids else None
 
     def get_item_detail_text(self) -> str:
         super().get_item_detail_text()
@@ -896,6 +986,21 @@ class NewWorldPirateLog(Log):
 
 class LeaderboardRankLog(Log):
     """Class for leaderboard rank logs"""
+
+    # The ranks that appear in the global leaderboard (the ones of the legend below), the only ones
+    # this log is about. A Rookie and an Admiral do not appear in the leaderboard, so an entry with
+    # one of those ranks is not part of the log: it is neither listed nor counted in the stats.
+    # The bot itself leaves a Rookie entry to a Legendary Pirate or a Warlord whose status ended
+    # (reset_expired_special_rank_for_user). Left in, it would refuse the whole list, since an
+    # entry of a rank that has no legend is "not authorized to view"
+    LEADERBOARD_RANK_INDEXES: tuple[int, ...] = (
+        int(LeaderboardRankIndex.PIRATE_KING),
+        int(LeaderboardRankIndex.EMPEROR),
+        int(LeaderboardRankIndex.FIRST_MATE),
+        int(LeaderboardRankIndex.SUPERNOVA),
+        int(LeaderboardRankIndex.WARLORD),
+        int(LeaderboardRankIndex.LEGENDARY_PIRATE),
+    )
 
     def __init__(self):
         """
@@ -921,6 +1026,7 @@ class LeaderboardRankLog(Log):
             .where(
                 (LeaderboardUser.user == self.user)
                 & (Leaderboard.group.is_null())
+                & (LeaderboardUser.rank_index.in_(self.LEADERBOARD_RANK_INDEXES))
                 & (self.get_active_filter_list_condition())
             )
             .order_by(LeaderboardUser.id.desc())
@@ -977,8 +1083,18 @@ class LeaderboardRankLog(Log):
         appearances_as_warlord_percentage = int(
             get_percentage_from_value(appearances_as_warlord, total_appearances)
         )
-        max_by_rank: LeaderboardUser = self.object.get_max_rank_attained(self.user)
-        max_by_bounty: LeaderboardUser = self.object.get_max_bounty_attained(self.user)
+        appearances_as_legendary_pirate = self.object.get_appearances_as_rank(
+            self.user, LeaderboardRankIndex.LEGENDARY_PIRATE
+        )
+        appearances_as_legendary_pirate_percentage = int(
+            get_percentage_from_value(appearances_as_legendary_pirate, total_appearances)
+        )
+        max_by_rank: LeaderboardUser = self.object.get_max_rank_attained(
+            self.user, self.LEADERBOARD_RANK_INDEXES
+        )
+        max_by_bounty: LeaderboardUser = self.object.get_max_bounty_attained(
+            self.user, self.LEADERBOARD_RANK_INDEXES
+        )
 
         return phrases.LEADERBOARD_RANK_LOG_STATS_TEXT.format(
             total_appearances,
@@ -992,6 +1108,8 @@ class LeaderboardRankLog(Log):
             appearances_as_supernova_percentage,
             appearances_as_warlord,
             appearances_as_warlord_percentage,
+            appearances_as_legendary_pirate,
+            appearances_as_legendary_pirate_percentage,
             get_rank_by_leaderboard_user(max_by_rank).get_emoji_and_rank_message(),
             max_by_rank.position,
             self.get_deeplink(max_by_rank.id),
@@ -1226,7 +1344,7 @@ class PlunderLog(Log):
 
         if self.object.get_status() is GameStatus.LOST:
             loan: BountyLoan | None = self.object.get_loan()
-            # No loan exists if the loser had combat-loss immunity (e.g. a Legendary Pirate),
+            # No loan exists if the loser had combat-loss immunity (e.g. an Admiral),
             # in which case the plunder is still marked LOST but nothing was actually owed
             self.effective_belly = loan.repay_amount if loan is not None else self.object.belly
         else:
@@ -1265,8 +1383,8 @@ class PlunderLog(Log):
                         get_belly_formatted(self.effective_belly), loan.get_deeplink()
                     )
                 else:
-                    # No loan exists if the opponent had combat-loss immunity (e.g. a
-                    # Legendary Pirate), in which case nothing was actually gained
+                    # No loan exists if the opponent had combat-loss immunity (e.g. an
+                    # Admiral), in which case nothing was actually gained
                     outcome_text = phrases.PLUNDER_LOG_ITEM_DETAIL_TEXT_WON_IMMUNE
             else:
                 if self.user_is_challenger:
@@ -1354,16 +1472,30 @@ class PlunderLog(Log):
             get_belly_formatted(
                 self.object.get_total_belly_won_or_lost(self.user, GameStatus.LOST)
             ),
-            get_belly_formatted(max_won_plunder.belly),
-            max_won_plunder.get_opponent(self.user).get_markdown_mention(),
-            self.get_deeplink(max_won_plunder.id),
-            get_belly_formatted(max_lost_plunder.belly),
-            max_lost_plunder.get_opponent(self.user).get_markdown_mention(),
-            self.get_deeplink(max_lost_plunder.id),
-            convert_hours_to_duration(self.object.sentence_duration, show_full=True),
-            self.get_deeplink(max_sentence.id),
-            most_plundered_user.get_markdown_mention(),
-            most_plundered_count,
+            self.get_stats_item_belly(
+                max_won_plunder,
+                max_won_plunder and max_won_plunder.belly,
+                mention=max_won_plunder
+                and max_won_plunder.get_opponent(self.user).get_markdown_mention(),
+            ),
+            self.get_stats_item_belly(
+                max_lost_plunder,
+                max_lost_plunder and max_lost_plunder.belly,
+                mention=max_lost_plunder
+                and max_lost_plunder.get_opponent(self.user).get_markdown_mention(),
+            ),
+            (
+                phrases.LOG_STATS_ITEM_TEXT.format(
+                    convert_hours_to_duration(max_sentence.sentence_duration, show_full=True),
+                    self.get_deeplink(max_sentence.id),
+                )
+                if max_sentence is not None
+                else phrases.LOG_STATS_NO_VALUE
+            ),
+            self.get_stats_name_count(
+                most_plundered_user and most_plundered_user.get_markdown_mention(),
+                most_plundered_count,
+            ),
         )
 
     def get_emoji_legend_list(self) -> list[EmojiLegend]:

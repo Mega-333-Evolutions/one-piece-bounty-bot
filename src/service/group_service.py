@@ -1,8 +1,10 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta
+from typing import Callable
 
 from src.tg_compat import Message
+from src.tg_compat.constants import ChatMemberStatus
 from src.tg_compat.error import TelegramError, RetryAfter
 from src.tg_compat.ext import ContextTypes
 
@@ -20,8 +22,10 @@ from src.model.Leaderboard import Leaderboard
 from src.model.Prediction import Prediction
 from src.model.PredictionGroupChatMessage import PredictionGroupChatMessage
 from src.model.User import User
+from src.model.enums.BotAdminRight import BotAdminRight
 from src.model.enums.Feature import Feature
 from src.model.pojo.Keyboard import Keyboard
+from src.service.language_service import using_language
 from src.service.message_service import (
     full_message_send,
     delete_message,
@@ -63,6 +67,90 @@ def feature_is_enabled(group_chat: GroupChat, feature: Feature) -> bool:
         if group_chat_enabled_disabled_feature is None
         else not feature.is_enabled_by_default()
     )
+
+
+def main_group_feature_is_enabled(feature: Feature) -> bool:
+    """
+    Checks if a feature is enabled in the main group (the support group), for the features that
+    don't belong to a chat of a user but to the bot itself, which sends them to the main group
+    (e.g. the reddit posts). The setting is the one of the general chat of the main group, which is
+    where those messages go (not the one of a topic of it)
+    :param feature: The feature
+    :return: True if the feature is enabled, False otherwise. A main group the bot has never been
+    in (so it has no settings) has the default of the feature
+    """
+
+    main_group_id = Env.MAIN_GROUP_ID.get()
+    if main_group_id is None:
+        return feature.is_enabled_by_default()
+
+    group: Group | None = Group.get_or_none(Group.tg_group_id == str(int(main_group_id)))
+    if group is None:
+        return feature.is_enabled_by_default()
+
+    general_group_chat: GroupChat | None = GroupChat.get_or_none(
+        (GroupChat.group == group) & (GroupChat.tg_topic_id.is_null(True))
+    )
+    if general_group_chat is None:
+        return feature.is_enabled_by_default()
+
+    return feature_is_enabled(general_group_chat, feature)
+
+
+async def get_bot_admin_right(
+    context: ContextTypes.DEFAULT_TYPE, group_chat: GroupChat, right: str
+) -> BotAdminRight:
+    """
+    Gets whether the bot has an administrator right in a group chat, asking Telegram
+    :param context: The context
+    :param group_chat: The group chat
+    :param right: The name of the right, an attribute of the chat member (e.g. can_pin_messages)
+    :return: Whether the bot has the right, is not an administrator, is one without the right or
+    Telegram could not tell
+    """
+
+    try:
+        bot_member = await context.bot.get_chat_member(
+            group_chat.group.tg_group_id, Env.BOT_ID.get_int()
+        )
+    except TelegramError:
+        return BotAdminRight.UNKNOWN
+
+    if bot_member.status == ChatMemberStatus.OWNER:
+        return BotAdminRight.GRANTED
+
+    if bot_member.status != ChatMemberStatus.ADMINISTRATOR:
+        return BotAdminRight.NOT_ADMIN
+
+    # The right of an administrator whose rights are not known is not assumed
+    return BotAdminRight.GRANTED if getattr(bot_member, right, None) else BotAdminRight.NOT_GRANTED
+
+
+async def get_bot_pin_right(
+    context: ContextTypes.DEFAULT_TYPE, group_chat: GroupChat
+) -> BotAdminRight:
+    """
+    Gets whether the bot can pin messages in a group chat
+    :param context: The context
+    :param group_chat: The group chat
+    :return: Whether the bot can pin messages
+    """
+
+    return await get_bot_admin_right(context, group_chat, "can_pin_messages")
+
+
+async def get_bot_delete_right(
+    context: ContextTypes.DEFAULT_TYPE, group_chat: GroupChat
+) -> BotAdminRight:
+    """
+    Gets whether the bot can delete the messages of others in a group chat (the commands that
+    triggered it): it can always delete its own
+    :param context: The context
+    :param group_chat: The group chat
+    :return: Whether the bot can delete messages of others
+    """
+
+    return await get_bot_admin_right(context, group_chat, "can_delete_messages")
 
 
 def get_group_or_topic_text(group_chat: GroupChat) -> str:
@@ -143,8 +231,8 @@ def get_group_chats_with_feature_enabled(
 async def broadcast_to_chats_with_feature_enabled_dispatch(
     context: ContextTypes.DEFAULT_TYPE,
     feature: Feature,
-    text: str,
-    inline_keyboard: list[list[Keyboard]] = None,
+    text: str | Callable[[], str],
+    inline_keyboard: list[list[Keyboard]] | Callable[[], list[list[Keyboard]]] = None,
     excluded_group_chats: list[GroupChat] = None,
     external_item: BaseModel = None,
     filter_by_groups: list[Group] = None,
@@ -153,8 +241,9 @@ async def broadcast_to_chats_with_feature_enabled_dispatch(
     Broadcasts a message to all the chats with a feature enabled
     :param context: The context
     :param feature: The feature
-    :param text: The message
-    :param inline_keyboard: The outbound keyboard
+    :param text: The message. A function that returns it, to be called once for every language
+    of the chats (in that language), if the chats don't all share the one it is written in
+    :param inline_keyboard: The outbound keyboard. A function that returns it, like the text
     :param excluded_group_chats: The chats to exclude from the broadcast
     :param external_item: The external item to save the group chat message
     :param filter_by_groups: The groups to filter by
@@ -176,8 +265,8 @@ async def broadcast_to_chats_with_feature_enabled_dispatch(
 async def broadcast_to_chats_with_feature_enabled(
     context: ContextTypes.DEFAULT_TYPE,
     feature: Feature,
-    text: str,
-    inline_keyboard: list[list[Keyboard]] = None,
+    text: str | Callable[[], str],
+    inline_keyboard: list[list[Keyboard]] | Callable[[], list[list[Keyboard]]] = None,
     excluded_group_chats: list[GroupChat] = None,
     external_item: BaseModel = None,
     filter_by_groups: list[Group] = None,
@@ -186,8 +275,9 @@ async def broadcast_to_chats_with_feature_enabled(
     Broadcasts a message to all the chats with a feature enabled
     :param context: The context
     :param feature: The feature
-    :param text: The message
-    :param inline_keyboard: The outbound keyboard
+    :param text: The message. A function that returns it, to be called once for every language
+    of the chats (in that language), if the chats don't all share the one it is written in
+    :param inline_keyboard: The outbound keyboard. A function that returns it, like the text
     :param excluded_group_chats: The chats to exclude from the broadcast
     :param external_item: The external item to save the group chat message
     :param filter_by_groups: The groups to filter by
@@ -217,12 +307,25 @@ async def broadcast_to_chats_with_feature_enabled(
         )
         await unpin_feature_messages_dispatch(context, messages_to_unpin)
 
+    # Every group chat gets the message in the language of its group, so what is written by a
+    # function is written once for every language there is among them
+    messages_by_language: dict = {}
+
     for group_chat in group_chats:
         group_chat: GroupChat = group_chat
         try:
-            message: Message = await full_message_send(
-                context, text, keyboard=inline_keyboard, group_chat=group_chat
-            )
+            group_language = group_chat.group.get_language()
+            with using_language(group_language):
+                if group_language not in messages_by_language:
+                    messages_by_language[group_language] = (
+                        text() if callable(text) else text,
+                        inline_keyboard() if callable(inline_keyboard) else inline_keyboard,
+                    )
+                group_text, group_keyboard = messages_by_language[group_language]
+
+                message: Message = await full_message_send(
+                    context, group_text, keyboard=group_keyboard, group_chat=group_chat
+                )
 
             if feature is Feature.PREDICTION:  # Save Prediction Group Chat Message
                 prediction_group_chat_message: PredictionGroupChatMessage = (

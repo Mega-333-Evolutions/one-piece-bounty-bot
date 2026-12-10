@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 import sys
@@ -6,6 +5,7 @@ import time
 from zoneinfo import ZoneInfo
 
 import resources.Environment as Env
+from src.tg_compat import speedups
 from src.tg_compat.ext import Application, ContextTypes
 from src.chat.manage_message import (
     manage_regular as manage_regular_message,
@@ -54,6 +54,16 @@ async def async_main() -> None:
     disconnected.
     :return: None
     """
+    fast_upload = Env.ENABLE_FAST_UPLOAD.get_bool()
+    fast_upload_max_connections = Env.FAST_UPLOAD_MAX_CONNECTIONS.get_int()
+
+    # Which event loop, encryption and way of uploading files the bot runs with
+    speedups.log_status(
+        use_uvloop=Env.ENABLE_UVLOOP.get_bool(),
+        fast_upload=fast_upload,
+        max_connections=fast_upload_max_connections,
+    )
+
     application = Application(
         api_id=Env.API_ID.get_int(),
         api_hash=Env.API_HASH.get(),
@@ -61,6 +71,8 @@ async def async_main() -> None:
         session="one_piece_bot",
         timezone=ZoneInfo(Env.TZ.get()),
         connect_timeout=20,
+        fast_upload=fast_upload,
+        fast_upload_max_connections=fast_upload_max_connections,
     )
 
     # Chat id handler, regular message handler (incl. inline queries) and
@@ -130,7 +142,8 @@ def main() -> None:
         )
 
     try:
-        asyncio.run(async_main())
+        # On uvloop (a faster event loop) when it is installed, on asyncio's otherwise
+        speedups.run(async_main(), use_uvloop=Env.ENABLE_UVLOOP.get_bool())
     except KeyboardInterrupt:
         # Should be rare in practice now that Application.run() installs its
         # own SIGINT/SIGTERM/SIGABRT handlers for a clean shutdown - this is

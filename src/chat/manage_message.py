@@ -7,7 +7,12 @@ from typing import Tuple, Callable
 
 from peewee import DoesNotExist
 from src.tg_compat import Update, Chat
-from src.tg_compat.error import RetryAfter, Forbidden, CHAT_NOT_ACCESSIBLE_MESSAGE
+from src.tg_compat.error import (
+    RetryAfter,
+    Forbidden,
+    CHAT_NOT_ACCESSIBLE_MESSAGE,
+    MESSAGE_TO_EDIT_NOT_FOUND_MESSAGE,
+)
 from src.tg_compat.ext import ContextTypes
 
 import constants as c
@@ -65,6 +70,7 @@ from src.utils.context_utils import (
     get_random_user_context_inner_query_key,
 )
 from src.utils.phrase_utils import get_outcome_text
+from src.utils.reddit_post_utils import get_flair_answer
 from src.utils.string_utils import get_belly_formatted
 import base64
 import traceback
@@ -100,6 +106,7 @@ from src.service.message_service import (
     message_is_reply,
     message_is_from_bot,
     message_is_from_anonymous_sender,
+    message_is_from_anonymous_admin,
     escape_valid_markdown_chars,
 )
 from src.service.user_service import user_is_boss, user_is_muted, get_effective_tg_user_id
@@ -138,6 +145,11 @@ def end(db: MySQLDatabase) -> None:
 REPORT_SAME_ERROR_EVERY_SECONDS = 600
 _reported_errors: dict[str, float] = {}
 
+# An anonymous admin who uses a command is told once per this many seconds in a chat that they
+# can't: one who keeps trying would otherwise flood the chat with the same warning
+ANONYMOUS_ADMIN_WARNING_EVERY_SECONDS = 15
+_anonymous_admin_warnings: dict[int, float] = {}
+
 
 async def report_unexpected_error(
     update: Update, context: ContextTypes.DEFAULT_TYPE, error: Exception
@@ -174,6 +186,153 @@ async def report_unexpected_error(
         logging.exception("Could not send the error to ERROR_LOG_CHAT_ID")
 
 
+def is_command_of_this_bot(text: str | None) -> bool:
+    """
+    Check if a message sent in a group is a command of this bot, the way manage_after_db
+    recognizes it: a command the bot knows, with or without the @username of this bot. A command
+    addressed to another bot (/status@another_bot) or one that does not exist is not
+    :param text: The text of the message
+    :return: True if the text is a command of this bot
+    """
+
+    if not is_command(text):
+        return False
+
+    command_name = (text.split(" ")[0])[1:].lower()
+    command_name = command_name.replace("@" + Env.BOT_USERNAME.get().lower(), "")
+
+    # Just the prefix (or the prefix and the bot's username)
+    if command_name.strip() == "":
+        return False
+
+    # Answered in groups too, with the button to start the bot in DM
+    if command_name == "start":
+        return True
+
+    try:
+        Command.get_by_name(command_name, MessageSource.GROUP)
+    except ValueError:
+        return False
+
+    return True
+
+
+async def manage_anonymous_admin_message(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """
+    Manage a message sent by an anonymous admin in a group.
+
+    Anonymous admins can't use the bot: Telegram does not say which admin sent the message, so
+    there is no player to give the bounty, rewards or games of a command to. Messages that aren't
+    commands of the bot are ignored. A command is answered with how to use the bot (turn off
+    "Remain Anonymous" and send it again), with a Delete button that any admin of the group can
+    use, since there is no telling which one sent it. Nothing is saved for the admin.
+    :param update: The update
+    :param context: The context
+    :return: None
+    """
+
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if not is_command_of_this_bot(message.text):
+        return
+
+    # Not a group the bot is allowed in: it leaves with the next message of a real user, no
+    # point in answering here
+    if (
+        Env.LIMIT_TO_AUTHORIZED_GROUPS.get_bool()
+        and str(chat.id) not in Env.AUTHORIZED_GROUPS.get_list()
+    ):
+        return
+
+    # Already warned a moment ago
+    now = time.monotonic()
+    last_warning = _anonymous_admin_warnings.get(chat.id)
+    if last_warning is not None and now - last_warning < ANONYMOUS_ADMIN_WARNING_EVERY_SECONDS:
+        return
+
+    if len(_anonymous_admin_warnings) > 500:
+        _anonymous_admin_warnings.clear()
+    _anonymous_admin_warnings[chat.id] = now
+
+    group: Group = await add_or_update_group(update, None)
+    set_current_language(group.get_language())
+    group_chat: GroupChat = add_or_update_group_chat(update, group)
+
+    # Any admin can delete it: there are no authorized users, as nobody knows who the anonymous
+    # admin is (checked in validate())
+    delete_button = Keyboard(
+        phrases.KEYBOARD_OPTION_DELETE,
+        info={ReservedKeyboardKeys.DELETE_BY_ADMINS: True},
+        only_authorized_users_can_interact=False,
+    )
+    await full_message_send(
+        context,
+        phrases.ANONYMOUS_ADMIN_COMMAND_ERROR,
+        update=update,
+        keyboard=[[delete_button]],
+        force_auto_delete=True,
+        group_chat=group_chat,
+    )
+
+
+async def answer_callback_without_message(update: Update) -> None:
+    """
+    Answer the tap of a button whose message is no longer available (typically deleted, by the
+    auto delete for example, just before the button was tapped). With no message there is no
+    chat to work in and nothing to do for the button, the user can only be told to ask again
+    :param update: The callback update
+    :return: None
+    """
+
+    if update.effective_user is not None:
+        user: User | None = User.get_or_none(User.tg_user_id == str(update.effective_user.id))
+        if user is not None:
+            set_current_language(user.get_language())
+
+    try:
+        await update.callback_query.answer(phrases.CALLBACK_MESSAGE_NOT_AVAILABLE, show_alert=True)
+    except BadRequest:  # Query too old or already answered
+        pass
+
+
+def is_message_to_edit_not_found(error: BadRequest) -> bool:
+    """
+    Whether a BadRequest is Telegram saying that the message to edit is not there (anymore). The
+    message was deleted - by the auto delete, by the player who cancelled a challenge, by an admin
+    - between the moment a button was tapped and the moment the bot edited the message. There is
+    nothing to edit then, however it is tried: the text, the caption and the keyboard of a message
+    are all edited with the same request
+    :param error: The BadRequest
+    :return: True if it is that error
+    """
+
+    return MESSAGE_TO_EDIT_NOT_FOUND_MESSAGE.lower() in str(error).lower()
+
+
+async def handle_message_gone(
+    update: Update, error: BadRequest, answer_callback: bool = False
+) -> None:
+    """
+    Take the bot not being able to edit a message because it is gone (see
+    is_message_to_edit_not_found) as what it is, an expected occurrence of a chat, not a bug
+    :param update: The update
+    :param error: The BadRequest
+    :param answer_callback: True to tell the user of the button that the message is no longer
+    available. For when the bot had something to say on that message (an error), and with the
+    message gone an alert is the only place left to say it
+    :return: None
+    """
+
+    chat_id = update.effective_chat.id if update.effective_chat is not None else None
+    logging.warning(f"The message to edit in chat {chat_id} is gone: {error}")
+
+    if answer_callback and update.callback_query is not None:
+        await answer_callback_without_message(update)
+
+
 async def manage_regular(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Manage a regular message
@@ -185,6 +344,30 @@ async def manage_regular(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     context.application.create_task(manage(update, context, False))
 
 
+async def answer_reddit_flair_button(update: Update) -> bool:
+    """
+    Answer the button of the flair of a reddit post (the small coloured button under the title of a
+    post, like the "new" and "beta" ones of a menu) when it is tapped: the bot says, at the top of the
+    chat, what kind of post it is. It is not a screen of the bot, so it has nothing to do with the
+    users, the groups or the database, and it is answered at once
+    :param update: The update
+    :return: True if the button was the one of a flair (and it was answered)
+    """
+
+    query = update.callback_query
+    answer = get_flair_answer(query.data) if query is not None else None
+    if answer is None:
+        return False
+
+    try:
+        # (a short message that is not an alert: it goes away by itself, like the one of the menu)
+        await query.answer(answer, show_alert=False)
+    except Exception as e:  # An old query, or Telegram failing: it is only a message
+        logging.debug(f"Could not answer the button of a flair: {e}")
+
+    return True
+
+
 async def manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Manage a callback message
@@ -192,6 +375,9 @@ async def manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     :param context: The context
     :return: None
     """
+
+    if await answer_reddit_flair_button(update):
+        return
 
     context.application.create_task(manage(update, context, True))
 
@@ -253,9 +439,26 @@ async def manage_after_db(
     :param is_callback: True if the message is a callback
     :return: None
     """
+    # A button of a message that is no longer available: no chat to work in
+    if is_callback and update.effective_chat is None:
+        await answer_callback_without_message(update)
+        return
+
     # Recast necessary for match case to work, don't ask me why
 
     message_source: MessageSource = MessageSource(get_message_source(update))
+
+    # Message sent by a chat instead of a user: an anonymous admin (the group itself) or a channel
+    # posting in the group. There is no user behind it, and no way to tell which admin it was
+    if (
+        message_source is MessageSource.GROUP
+        and not is_callback
+        and update.effective_message is not None
+        and update.effective_message.sender_chat is not None
+    ):
+        if message_is_from_anonymous_admin(update.effective_message):
+            await manage_anonymous_admin_message(update, context)
+        return
 
     user = User()
     if update.effective_user is not None:
@@ -478,7 +681,15 @@ async def manage_after_db(
             case _:
                 raise ValueError("Invalid message source")
     except DoesNotExist as dne:
-        await full_message_or_media_send_or_edit(context, phrases.ITEM_NOT_FOUND, update=update)
+        try:
+            await full_message_or_media_send_or_edit(
+                context, phrases.ITEM_NOT_FOUND, update=update
+            )
+        except BadRequest as display_error:
+            # Raised inside this handler, the sibling "except BadRequest" below never sees it
+            if not is_message_to_edit_not_found(display_error):
+                raise
+            await handle_message_gone(update, display_error, answer_callback=True)
         logging.warning(update)
         logging.exception(dne)
     except (TimedOut, NetworkError) as ne:
@@ -492,31 +703,35 @@ async def manage_after_db(
             if message_source is MessageSource.PRIVATE
             else None
         )
-        try:
-            await full_message_send(
-                context,
-                str(ce),
-                update=update,
-                previous_screens=previous_screens,
-                from_exception=True,
-            )
-        except BadRequest:  # Trying to edit a media caption
+        # The error is shown the first way that works: as the text of a message, as the caption of
+        # a media message (trying to edit a media caption) and, as a last resort, without any
+        # formatting
+        error_text = str(ce)
+        attempts = (
+            (full_message_send, error_text),
+            (full_message_or_media_send_or_edit, error_text),
+            (full_message_or_media_send_or_edit, escape_valid_markdown_chars(error_text)),
+        )
+        for attempt, (send, text) in enumerate(attempts, start=1):
             try:
-                await full_message_or_media_send_or_edit(
+                await send(
                     context,
-                    str(ce),
+                    text,
                     update=update,
                     previous_screens=previous_screens,
                     from_exception=True,
                 )
-            except BadRequest:  # Last resort, send without any formatting
-                await full_message_or_media_send_or_edit(
-                    context,
-                    escape_valid_markdown_chars(str(ce)),
-                    update=update,
-                    previous_screens=previous_screens,
-                    from_exception=True,
-                )
+                break
+            except BadRequest as display_error:
+                # Raised inside this handler, the sibling "except BadRequest" below never sees it
+                if is_message_to_edit_not_found(display_error):
+                    # The message the error was to be shown on is gone (a button was tapped just as
+                    # the message was deleted), and the other ways would fail the same: all that
+                    # is left is telling the user of the button
+                    await handle_message_gone(update, display_error, answer_callback=True)
+                    break
+                if attempt == len(attempts):
+                    raise
     except BadRequest as bre:
         error_str = str(bre).lower()
         if "message is not modified" in error_str:
@@ -529,6 +744,12 @@ async def manage_after_db(
             # reports it as a Forbidden, MTProto as a BadRequest (see _errors.py).
             chat_id = update.effective_chat.id if update.effective_chat is not None else None
             logging.warning(f"Chat {chat_id} is not accessible: {bre}")
+        elif is_message_to_edit_not_found(bre):
+            # Also an expected occurrence, not a bug: the message was deleted just before the bot
+            # edited it (the other player cancelled the challenge, the auto delete, an admin...).
+            # The user can't be told anything on a message that is gone, and it may not be the
+            # message of the button
+            await handle_message_gone(update, bre)
         else:
             raise bre
     except NavigationLimitReachedException:
@@ -679,6 +900,25 @@ async def validate(
     :param group_chat: The group chat
     :return: True if the command is valid
     """
+
+    # Delete button of the warning sent to an anonymous admin. Nobody knows which admin it is for,
+    # so it can't be limited to one user: any admin of the group can use it
+    if (
+        is_callback
+        and inbound_keyboard is not None
+        and ReservedKeyboardKeys.DELETE_BY_ADMINS in inbound_keyboard.info
+    ):
+        if message_source is MessageSource.GROUP and await user.is_chat_admin(update):
+            await delete_message_and_command(update, context)
+        else:
+            await full_message_send(
+                context,
+                phrases.KEYBOARD_DELETE_ONLY_BY_ADMINS,
+                update,
+                answer_callback=True,
+                show_alert=True,
+            )
+        return False
 
     # Validate keyboard interaction
     if is_callback and ReservedKeyboardKeys.AUTHORIZED_USERS in inbound_keyboard.info:
@@ -1079,7 +1319,7 @@ async def add_text_message_bounty(
     )
 
 
-def is_spam(
+async def is_spam(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     message_source: MessageSource,

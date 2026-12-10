@@ -1,5 +1,11 @@
 python-dotenv==1.0.0
-Telethon>=1.40,<2.0
+# 1.45 is the first with the block of buttons of the rich messages (the reddit posts are sent as them)
+Telethon>=1.45,<2.0
+# Speed-ups, which the bot uses when they are installed (it works without them, and says at startup
+# which it has). cryptg: Telethon encrypts everything that is sent and received (and every part of
+# every file) in compiled code instead of Python. uvloop: a faster event loop (Linux and macOS)
+cryptg>=0.5
+uvloop>=0.21; sys_platform != "win32" and platform_python_implementation == "CPython"
 peewee~=3.17.0
 asyncpraw~=8.0.2
 APScheduler==3.10.4
@@ -15,6 +21,21 @@ psycopg2-binary>=2.9.10,<3
 pytz~=2023.3
 cryptography>=42.0.0
 requests~=2.31.0
+# ffmpeg, which puts together the picture, the sound and the subtitles of the videos of the reddit posts
+# (reddit keeps them in separate files). The bot uses the ffmpeg of the system when there is one (e.g.
+# apt-get install ffmpeg), and the one of this package when there is not. Without any ffmpeg the videos
+# are sent as reddit's main file has them: with no sound and no subtitles
+imageio-ffmpeg>=0.5.1
+# yt-dlp downloads the video that a reddit post shares from YouTube and other sites, so that the bot
+# sends the video and not the link to it. YouTube needs two more things to be read: the code that it runs
+# in the page (yt-dlp-ejs) and the program that runs it (deno, which this package brings, and is used
+# only when a video of YouTube is downloaded). yt-dlp-ejs has to be the one that this version of yt-dlp
+# asks for, so these two are changed together. They are listed one by one and not as yt-dlp[default,deno]
+# because its "default" asks for requests>=2.32.2, and requests is pinned below. If a video can't be
+# downloaded the link is sent, as before (see YTDLP_COOKIES_FILE and YTDLP_PROXY in Environment.py)
+yt-dlp==2026.11.23
+yt-dlp-ejs==0.8.0
+deno>=2.9.8
 # Optional: lets the bot download images like a real Chrome (TLS handshake included) when the host
 # of the images (Fandom's, for Who's Who) refuses the plain Python downloads. The bot works without it.
 curl_cffi>=0.7

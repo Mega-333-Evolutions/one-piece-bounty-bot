@@ -81,13 +81,34 @@ class Game(BaseModel):
         """
         return GameType(self.type).get_saved_media_name()
 
+    def get_total_wager(self) -> int:
+        """
+        Get the total wager: what both players put in, which is what the winner takes.
+        The wager of the game is only the stake of ONE player until the opponent has paid his: while
+        a challenge waits for its opponent, and while a global challenge has not been accepted yet
+        (the challenger plays it before there is an opponent). From the moment the opponent has paid
+        (collect_game_wagers_and_set_in_progress) it is the total of both stakes
+        :return: The total wager
+        """
+
+        wager: int = int(str(self.wager))
+
+        if self.opponent_id is None or self.get_status().no_wager_was_collected():
+            return wager * 2
+
+        return wager
+
     def get_difficulty(self) -> GameDifficulty:
         """
-        Get the difficulty level of the game
+        Get the difficulty level of the game, from the stake of each player: up to 25 million is
+        easy, up to 100 million is medium, more than that is hard (the limits are the ones of
+        the total wager, twice as much, see GAME_MAX_TOTAL_WAGER_EASY/MEDIUM).
+        It doesn't depend on the opponent having joined: a global challenge is played by the
+        challenger before that, and the wager that is saved then is one stake and not the total
         :return: The difficulty level
         """
 
-        return GameDifficulty.get_from_total_wager(int(str(self.wager)))
+        return GameDifficulty.get_from_total_wager(self.get_total_wager())
 
     def get_name(self) -> str:
         """
@@ -126,23 +147,26 @@ class Game(BaseModel):
         return: The total amount of belly
         """
 
+        # The sum of no rows is NULL (None): a side where the user has no games counts as 0
         return (
-            Game.select(fn.SUM(Game.wager)).where(
-                (Game.challenger == user) & (Game.status == status)
-            )
-        ).scalar() + (
-            Game.select(fn.SUM(Game.wager)).where(
-                (Game.opponent == user) & (Game.status == status.get_opposite_status())
-            )
-        ).scalar()
+            Game.select(fn.SUM(Game.wager))
+            .where((Game.challenger == user) & (Game.status == status))
+            .scalar()
+            or 0
+        ) + (
+            Game.select(fn.SUM(Game.wager))
+            .where((Game.opponent == user) & (Game.status == status.get_opposite_status()))
+            .scalar()
+            or 0
+        )
 
     @staticmethod
-    def get_max_won_or_lost(user: User, status: GameStatus) -> "Game":
+    def get_max_won_or_lost(user: User, status: GameStatus) -> "Game | None":
         """
         Get the game with the max belly won or lost
         param user: The user
         param status: The status (won or lost)
-        return: The game
+        return: The game, None if the user has no such game
         """
 
         # Max game as challenger
@@ -175,11 +199,11 @@ class Game(BaseModel):
         return max_game_as_opponent
 
     @staticmethod
-    def get_most_challenged_user(user: User) -> (User, int):
+    def get_most_challenged_user(user: User) -> (User | None, int):
         """
         Get the most challenged user and the amount of games
         param user: The user
-        return: The most challenged user and the amount of games
+        return: The most challenged user and the amount of games, (None, 0) if there are none
         """
 
         # noinspection DuplicatedCode
@@ -190,7 +214,9 @@ class Game(BaseModel):
             .order_by(SQL("count").desc())
             .first()
         )
-        amount_as_challenger = most_challenged_user_as_challenger.count
+        amount_as_challenger = (
+            most_challenged_user_as_challenger.count if most_challenged_user_as_challenger else 0
+        )
 
         most_challenged_user_as_opponent = (
             Game.select(Game.challenger, fn.COUNT(Game.challenger).alias("count"))
@@ -199,19 +225,24 @@ class Game(BaseModel):
             .order_by(SQL("count").desc())
             .first()
         )
-        amount_as_opponent = most_challenged_user_as_opponent.count
+        amount_as_opponent = (
+            most_challenged_user_as_opponent.count if most_challenged_user_as_opponent else 0
+        )
 
         if amount_as_challenger > amount_as_opponent:
             return most_challenged_user_as_challenger.opponent, amount_as_challenger
 
+        if most_challenged_user_as_opponent is None:
+            return None, 0
+
         return most_challenged_user_as_opponent.challenger, amount_as_opponent
 
     @staticmethod
-    def get_most_played_game(user: User) -> (GameType, int):
+    def get_most_played_game(user: User) -> (GameType | None, int):
         """
         Get the most played game and the amount of games
         param user: The user
-        return: The most played game and the amount of games
+        return: The most played game and the amount of games, (None, 0) if the user has no games
         """
 
         # noinspection DuplicatedCode
@@ -222,7 +253,7 @@ class Game(BaseModel):
             .order_by(SQL("count").desc())
             .first()
         )
-        amount_as_challenger = most_played_as_challenger.count
+        amount_as_challenger = most_played_as_challenger.count if most_played_as_challenger else 0
 
         most_played_as_opponent = (
             Game.select(Game.type, fn.COUNT(Game.type).alias("count"))
@@ -231,10 +262,13 @@ class Game(BaseModel):
             .order_by(SQL("count").desc())
             .first()
         )
-        amount_as_opponent = most_played_as_opponent.count
+        amount_as_opponent = most_played_as_opponent.count if most_played_as_opponent else 0
 
         if amount_as_challenger > amount_as_opponent:
             return GameType(most_played_as_challenger.type), amount_as_challenger
+
+        if most_played_as_opponent is None:
+            return None, 0
 
         return GameType(most_played_as_opponent.type), amount_as_opponent
 
