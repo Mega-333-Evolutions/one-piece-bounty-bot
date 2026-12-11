@@ -40,7 +40,6 @@ from src.utils.rich_message_utils import (
     get_blocks_length,
     heading_block,
     inline_button,
-    inline_link_button,
     limit_blocks,
     link,
     paragraph_block,
@@ -56,6 +55,9 @@ ANIMATION = "animation"
 VIDEO = "video"
 
 BUTTON_TEXT = "Reddit Post Link"
+# The colour of the button with the link when it is not told one (every post that is sent by the
+# service is told one, see reddit_service._get_button_style): a button of a row that has none is grey
+DEFAULT_LINK_BUTTON_STYLE = "primary"
 # What is always shown of the description, which is closed until it is tapped
 DESCRIPTION_SUMMARY = "Show Description"
 
@@ -1377,20 +1379,16 @@ def _get_flair_block(flair: str, style: str | None) -> dict:
 
 def _get_link_block(url: str, style: str | None) -> dict:
     """
-    Get the block with the button that opens the post in reddit. Telegram does not draw a button that
-    is not told a colour the same way in every kind of button: one of a row of buttons is grey, and
-    one inside a text (the one of the flair) has the light blue tint that the setting calls default.
-    So with the default colour it is a small button inside a text, on the left (a paragraph can't
-    be centred); with any other colour it is the button of a row of buttons, in the center
+    Get the block with the button that opens the post in reddit: the button of a row of buttons, in
+    the center, with a colour. A button that is not told one is grey in a row, so there is always
+    one. (The small button inside a text, the kind of the flair, has the light blue tint that the
+    setting calls default, but a text block can't be centred, so the link doesn't use it)
     :param url: The link of the post
-    :param style: The colour of the button (one of BUTTON_STYLES), None for the default one
+    :param style: The colour of the button (one of BUTTON_STYLES), None for DEFAULT_LINK_BUTTON_STYLE
     :return: The block
     """
 
-    if style is None:
-        return paragraph_block(inline_link_button(BUTTON_TEXT, url))
-
-    return buttons_block([(BUTTON_TEXT, url)], "center", style)
+    return buttons_block([(BUTTON_TEXT, url)], "center", style or DEFAULT_LINK_BUTTON_STYLE)
 
 
 def build_rich_blocks(
@@ -1409,8 +1407,8 @@ def build_rich_blocks(
     :param max_description_length: The most characters of the description that are sent. The
     description is let to have what the rest of the message leaves of its 32,768 characters,
     whatever this says
-    :param button_style: The colour of the button (one of BUTTON_STYLES), None for the default one,
-    which is a small button inside a text like the one of the flair (see _get_link_block)
+    :param button_style: The colour of the button with the link (one of BUTTON_STYLES), None for
+    DEFAULT_LINK_BUTTON_STYLE (see _get_link_block)
     :param flair_style: The colour of the button of the flair (one of BUTTON_STYLES), None for
     Telegram's own
     :param stack_media: False (the default) to put the media in a slideshow, where they are swiped.

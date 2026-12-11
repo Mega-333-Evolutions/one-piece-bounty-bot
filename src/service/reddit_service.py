@@ -14,10 +14,11 @@ than one, with each picture whole inside it: REDDIT_POST_MEDIA_LAYOUT, and
 REDDIT_POST_SPOILER_MEDIA_LAYOUT for the posts that are a spoiler, which is a slideshow too by default,
 with the spoiler of Telegram on each picture), the description in a block
 that opens with "Show Description" (as long as the message can have it: 32,768 characters) and a
-button with the link of the post, whose colour is not the same in every post
-(REDDIT_POST_BUTTON_STYLES: default, primary, danger and success; the flair button has one of the
-same at random; the default one is a small button inside a text like the flair, the others a button
-of a row, in the center). The post of a timer is read again from its own page before it is sent, because
+button with the link of the post, in the center, whose colour is not the same in every post
+(REDDIT_POST_BUTTON_STYLES: primary, danger and success, the colours of a button of a row; the flair
+button has one of default, primary, danger and success at random, and the default one, which is
+the light blue of a small button inside a text, is not one of the colours of the link button: it
+can't be centred). The post of a timer is read again from its own page before it is sent, because
 the list of hot posts has not always all that a post has (its pictures, its spoiler flag). It goes through
 Telethon (MTProto) like every other message of the bot, with context.bot.send_rich_message, and
 with all of its media uploaded from files: the pictures and the GIFs are downloaded here (always the
@@ -122,8 +123,9 @@ MAX_MEDIA_FAILURES_PER_POST = 3
 # The error chat is told once per this many seconds, for each post, what the post was sent without
 REPORT_MEDIA_PROBLEMS_EVERY_SECONDS = 24 * 60 * 60
 
-# What the settings of the colours (REDDIT_POST_BUTTON_STYLES, REDDIT_POST_FLAIR_STYLES) say for the
-# colour that Telegram gives a button when it is not told one
+# What the setting of the colours of the flair (REDDIT_POST_FLAIR_STYLES) says for the colour that
+# Telegram gives a button when it is not told one. The button with the link of a post has none of it
+# (REDDIT_POST_BUTTON_STYLES skips it): a row of buttons has no such colour, it is grey
 DEFAULT_STYLE = "default"
 
 # How many of the hot posts of a subreddit are looked at
@@ -330,15 +332,17 @@ def _get_max_description_length() -> int:
         return DEFAULT_MAX_DESCRIPTION_LENGTH
 
 
-def _get_styles(setting: Env.Environment) -> list[str]:
+def _get_styles(setting: Env.Environment, can_be_default: bool = True) -> list[str]:
     """
     Get the colours that a setting says a button can have
     :param setting: REDDIT_POST_BUTTON_STYLES or REDDIT_POST_FLAIR_STYLES
-    :return: The colours of it that a button can have (default, primary, danger, success), or all of
-    them if the setting has none
+    :param can_be_default: False if the button can't have the colour that Telegram gives a button
+    that is not told one (default), which is skipped if the setting has it
+    :return: The colours of it that a button can have (default, primary, danger, success, or
+    without the first), or all of them if the setting has none
     """
 
-    allowed = (DEFAULT_STYLE, *BUTTON_STYLES)
+    allowed = (DEFAULT_STYLE, *BUTTON_STYLES) if can_be_default else BUTTON_STYLES
     styles = [style.strip().lower() for style in setting.get_list()]
     valid_styles = [style for style in styles if style in allowed]
 
@@ -351,12 +355,14 @@ def _get_styles(setting: Env.Environment) -> list[str]:
 
 def _get_button_styles() -> list[str]:
     """
-    Get the colours that the button with the link of a post has, one after the other
-    :return: The colours of the setting that a button can have (default, primary, danger, success),
-    or all of them if the setting has none
+    Get the colours that the button with the link of a post has, one after the other. It is the
+    button of a row, in the center, so default (the colour of a button inside a text, which can't
+    be centred) is not one of them, even if the setting has it
+    :return: The colours of the setting that a button can have (primary, danger, success), or all
+    of them if the setting has none
     """
 
-    return _get_styles(Env.REDDIT_POST_BUTTON_STYLES)
+    return _get_styles(Env.REDDIT_POST_BUTTON_STYLES, can_be_default=False)
 
 
 def _get_flair_styles() -> list[str]:
@@ -373,14 +379,13 @@ def _get_flair_styles() -> list[str]:
 _last_button_style: str | None = None
 
 
-def _get_button_style() -> str | None:
+def _get_button_style() -> str:
     """
     Get the colour of the button of the next post: not the one of the one before it, so that the
     colour changes with each post. They go in the order of the setting, by the posts that were
     remembered (which are not lost when the bot restarts), and the one that the last post had is
     never repeated
-    :return: The colour, None for the one that Telegram gives a button that is not told one (the
-    colour that the setting calls default)
+    :return: The colour (one of BUTTON_STYLES)
     """
 
     global _last_button_style
@@ -397,7 +402,7 @@ def _get_button_style() -> str | None:
         index = (index + 1) % len(styles)
 
     _last_button_style = styles[index]
-    return None if _last_button_style == DEFAULT_STYLE else _last_button_style
+    return _last_button_style
 
 
 def _get_flair_style() -> str | None:

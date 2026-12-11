@@ -4560,6 +4560,8 @@ What you asked, in the order of your messages:
 
 ### 2. The button with the link has the tint of the flair (`rich_message_utils.py`, `reddit_post_utils.py`, `Environment.py`)
 
+**Replaced in Round 16 (1): the `default` colour of the link button is gone, because it can't be centred. What is below is what zip 34 did.**
+
 - **What I got wrong in Round 14 (2).** I took "default" to be a button with no style, and sent it as a **block of buttons** (the rows that are centred); with no style that kind of button is **grey**, which is the
   colourless one you saw. The tint of the flair button is not that: the flair is a **button inside a line of text** (`<tg-button ...>`), and with no style the app draws that one with the light blue tint. Your screenshot and your
   `<tg-button type="url" ...>` say the same.
@@ -4606,8 +4608,8 @@ What you asked, in the order of your messages:
 | File | What |
 |---|---|
 | `src/tg_compat/_jobqueue.py` | `MISFIRE_GRACE_SECONDS`, `coalesce`, the report of a skipped job |
-| `src/utils/rich_message_utils.py` | `inline_link_button` (a URL button inside a line of text) |
-| `src/utils/reddit_post_utils.py` | The footer: `default` is the button inside a line of text, the others the centred rows |
+| `src/utils/rich_message_utils.py` | `inline_link_button` (a URL button inside a line of text); **Round 16 (1) took it out again** |
+| `src/utils/reddit_post_utils.py` | The footer: `default` is the button inside a line of text, the others the centred rows; **Round 16 (1): no `default` any more, always a centred row** |
 | `src/service/reddit_service.py` | Only the comment at the top (the layout of the spoilers) |
 | `resources/Environment.py` | `REDDIT_POST_SPOILER_MEDIA_LAYOUT` is `slideshow`; the comment of `REDDIT_POST_BUTTON_STYLES` |
 | `src/service/message_service.py` | `delete_button_style` in `get_delete_button`, `get_keyboard`, `full_media_send` |
@@ -4625,7 +4627,7 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
   - `test_r15_jobqueue` (51 checks): the jobs that the bot really has at Sunday 00:00 with a first job that holds the loop for 1.4 seconds, and 15 jobs of 0.15 seconds each (all run, the leaderboard too);
     an every-minute job that runs once for the times it missed; a job with a grace time of its own; a job that is skipped anyway (more than an hour late) is logged and sent to the error chat with its name, due time, lateness and next time,
     through the real application; the report can't break the scheduler; the jobs that the queue keeps for the report are not kept for ever.
-  - `test_r15_link_button` (81): the default colour is a small URL button inside a text, with no style, like the flair; the other three are the rows in the centre with their colour; the objects that Telegram gets
+  - `test_r15_link_button` (81; **rewritten in Round 16 (1)**): the default colour is a small URL button inside a text, with no style, like the flair; the other three are the rows in the centre with their colour; the objects that Telegram gets
     (checked through Telethon's own serializer); the colours of the posts through the real service, with the next one never the same as the one before.
   - `test_r15_delete_button` (75): `/invite` and `/join`, in English and Persian, in a group: the request, the Accept and Reject that replace it, and the answer that can't be accepted: the Delete button is primary and Accept (green) and
     Reject (red) are as before; every other Delete button is still red; `get_delete_button` with and without a style. **16 of its checks fail on the code of zip 33.**
@@ -4647,6 +4649,51 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
   its place at the left look in your app; whether Telegram draws the cover of the spoiler on the pictures of a slideshow; the word at the top of the viewer of a GIF (5); YouTube (6).
 - **What held the loop at 00:00 on Sunday** (1): the log does not tell it. The fix does not need to know, but the cause is still there.
 - A job is lost when the bot is **not running** at its time (1, a): not changed.
+
+## Round 16 (Dec 10 to Dec 11): the button with the link is centred and has no blue tint
+
+This round is pushed straight to `main` of the repository, one commit for each thing that you asked, so it is not a zip. Zip 34 is the commit `89f2e2e` (Round 15). The files that a commit changes are in its **Files** list.
+
+What you asked, in the order of your messages:
+
+1. (Dec 10, with a screenshot) "Why the reddit post link button is not in center?" Then: "If it can't be centred then remove that blue tint colour", and "From reddit post link button url alone not from flair".
+
+### 1. The button with the link is always centred, with a colour (`reddit_post_utils.py`, `reddit_service.py`, `Environment.py`, `rich_message_utils.py`)
+
+- **Why it was not in the centre.** It could not be: Round 15 (2) sent the `default` colour as a button inside a line of text, and a line of text of a rich message has no alignment (Round 15 (2) said so). Only a row of buttons can be centred, and a row with no colour is grey.
+- **What changed.** `default` is not a colour of the link button any more. The button is always the centred row, in `primary`, `danger` or `success`: the next one for each post, never the one before. `REDDIT_POST_BUTTON_STYLES` is `primary|danger|success`.
+  If your setting still has the old value (`default|primary|danger|success`), the `default` in it is skipped with no error. A setting with none of the three colours in it (only `default`, or a typo) uses the three and logs an ERROR line, as a setting with a typo always did.
+- **Only the button with the link.** The button of the **flair** is as it was: `REDDIT_POST_FLAIR_STYLES` is `default|primary|danger|success`, and its `default` is still the button with the light blue tint.
+- **The code that goes away.** `inline_link_button` of `rich_message_utils.py` (Round 15) is out again, because nothing uses it: the file is the same as in zip 33. `DEFAULT_LINK_BUTTON_STYLE = "primary"` in `reddit_post_utils.py` is the colour of a link that is built with no colour
+  (nothing in the bot does that; a row with no colour would be grey, which is what you did not want).
+- **Not verified in the apps.** In your screenshot the green row (`success`) is in the centre. `primary` and `danger` are the same kind of block with another colour, but I have not seen them in your app.
+
+### Files (1)
+
+| File | What |
+|---|---|
+| `src/utils/reddit_post_utils.py` | `DEFAULT_LINK_BUTTON_STYLE`; the link is always a centred row |
+| `src/service/reddit_service.py` | `_get_styles(setting, can_be_default)`: the link colours have no `default`; `_get_button_style` never gives `None` |
+| `src/utils/rich_message_utils.py` | `inline_link_button` out (the file is the one of zip 33) |
+| `resources/Environment.py` | `REDDIT_POST_BUTTON_STYLES` is `primary\|danger\|success`, and its comment |
+
+No new setting, no new package. **Changed default**: `REDDIT_POST_BUTTON_STYLES` `default|primary|danger|success` -> `primary|danger|success`.
+
+### Tested (1)
+
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake. The tests are not in the repository.
+
+- **Every suite of the project, together, on exactly the files of this commit: 33 suites, 3,876 checks, 0 failed** (30 that run two at a time, and 3 that run one after the other because they depend on time).
+  **The 13 suites that touch Telethon itself were also run against Telethon 1.46.0** (the one of the project is 1.45.0): 1,560 checks, 0 failed.
+- `test_r15_link_button` was rewritten (**148 checks**): the link is a centred row with a colour in every post, never the colour of the post before; the three colours and nothing else; the old value of the setting; `default` alone; the objects that Telegram gets (checked through Telethon's own serializer);
+  the flair keeps `default` and its tint. The suites of Round 13 that knew the old footer were changed to the new one.
+- **Mutation tests** (I changed the code on purpose, one place at a time, in the way that would bring each problem back, and each time a test failed): the link button 14 of 14, the service 25 of 25 and 62 of 62, the pure functions 14 of 14, the media of a post 63 of 63, the links 23 of 23: all caught.
+- Lint: pyflakes finds nothing in the 4 files; black (24.4.2, line length 99) leaves 3 of them as they are and wants in `Environment.py` the same 5 places as for zip 33, none of them one that this round wrote; the 4 files compile in Python 3.11, 3.12 and 3.13.
+- Secret scan of the repository files (file:line only): the same **3 lines** as in Round 15 look like a secret to the scanner and are not (the example `API_HASH=0123456789abcdef...` and the example address of the database of the setup steps in these notes, and the address of the public gist of FastTelethon in a comment of `Environment.py`). Nothing new matched.
+
+### What I could not verify (1)
+
+- Nothing was sent to the real Telegram (the sandbox has no network to it). So **not verified**: how the `primary` and `danger` rows look in your app, and that the row is in the centre in every app (the `success` one is in your screenshot).
 
 ## Known limitations / things worth knowing
 

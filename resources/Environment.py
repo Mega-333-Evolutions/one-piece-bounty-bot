@@ -229,13 +229,13 @@ REDDIT_FALLBACK_SUBREDDITS = Environment(
 REDDIT_POST_MAX_DESCRIPTION_LENGTH = Environment(
     "REDDIT_POST_MAX_DESCRIPTION_LENGTH", default_value="32768"
 )
-# The colours of the button with the link of a reddit post (default, primary, danger, success),
-# separated by |. "default" is the colour that Telegram gives a button when it is not told one: a
-# small button inside a text, like the one of the flair (a button of a row of buttons that is not told
-# one is grey). The others are the button of a row, in the center. Every post has the next one of
-# them, so that the colour changes with each post. Only one makes them all the same
+# The colours of the button with the link of a reddit post (primary, danger, success), separated by
+# |. It is the button of a row of buttons, in the center, so it always has a colour of these: the
+# light blue that Telegram gives a button inside a text (the one of the flair, "default") can't be
+# centred, so it is not one of them, and it is skipped if it is written in the setting. Every post has
+# the next one of them, so that the colour changes with each post. Only one makes them all the same
 REDDIT_POST_BUTTON_STYLES = Environment(
-    "REDDIT_POST_BUTTON_STYLES", default_value="default|primary|danger|success"
+    "REDDIT_POST_BUTTON_STYLES", default_value="primary|danger|success"
 )
 # The colours that the button of the flair of a reddit post (the "Discussion" under the title, which is
 # tapped to see what kind of post it is) can have (default, primary, danger, success), separated by |.
