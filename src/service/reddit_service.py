@@ -40,6 +40,13 @@ sent because Telegram could not be reached is not remembered, so that it is sent
 The same setting turns on the posts that people ask for: when someone sends the link of a post of
 one of the four subreddits in the main group, the bot gets that post from reddit and sends it, as a
 reply to the message with the link, the same way (see manage_message_links).
+
+A post that has a video of YouTube is not sent when the bot is not set up to download from YouTube
+(none of YTDLP_COOKIES_FILE, YTDLP_COOKIES and YTDLP_PROXY has a value: YouTube does not give its
+videos to the address of a hosting company, so the post would only go with its link): a timer goes on
+to the next post, and whoever sent the link of such a post is told that the bot can't upload it. The
+same person is told when the post of the link was taken down (deleted by its author, or removed by
+the moderators of its subreddit or by reddit), which no timer sends either.
 """
 
 import asyncio
@@ -64,6 +71,7 @@ from src.tg_compat.rich import RichMessageFile, get_attach_reference
 
 import constants as c
 import resources.Environment as Env
+from resources import phrases
 from src.model.RedditGroupPost import RedditGroupPost
 from src.model.enums.Feature import Feature
 from src.model.enums.SavedMedia import SavedMedia
@@ -91,6 +99,8 @@ from src.utils.reddit_media_utils import (
 from src.utils.reddit_post_utils import (
     ANIMATION,
     PHOTO,
+    POST_DELETED,
+    POST_REMOVED_BY_MODERATORS,
     VIDEO,
     RedditMedia,
     RedditPost,
@@ -99,7 +109,9 @@ from src.utils.reddit_post_utils import (
     build_rich_blocks_versions,
     extract_post,
     find_reddit_post_links,
+    get_post_removal,
     get_submission_subreddit_name,
+    has_youtube_video,
 )
 from src.utils.rich_message_utils import BUTTON_STYLES, MESSAGE_CHARACTER_LIMIT
 
@@ -565,6 +577,48 @@ async def _reload_post(connection: asyncpraw.Reddit, submission, post: RedditPos
     return full_post
 
 
+def _can_download_from_youtube() -> bool:
+    """
+    Check if the bot is set up to download videos from YouTube. YouTube asks the programs that come
+    from the address of a hosting company to sign in ("Sign in to confirm you're not a bot"), so a video
+    of it can only be downloaded with the cookies of an account that is signed in (YTDLP_COOKIES_FILE,
+    YTDLP_COOKIES) or through a proxy that it lets through (YTDLP_PROXY)
+    :return: True if one of the three settings has a value
+    """
+
+    return any(
+        (setting.get_or_none() or "").strip()
+        for setting in (Env.YTDLP_COOKIES_FILE, Env.YTDLP_COOKIES, Env.YTDLP_PROXY)
+    )
+
+
+async def _tell_user(
+    context: ContextTypes.DEFAULT_TYPE, destination: _Destination, text: str
+) -> None:
+    """
+    Answer to whoever asked for a post with a link, as a reply to the message with the link. Nothing is
+    said for a post that a timer chose: nobody asked for it
+    :param context: Context of callback
+    :param destination: Where the post would have been sent
+    :param text: What to say
+    :return: None
+    """
+
+    if destination.reply_to_message_id is None:
+        return
+
+    try:
+        await full_message_send(
+            context,
+            text,
+            chat_id=destination.chat_id,
+            reply_to_message_id=destination.reply_to_message_id,
+            ignore_exception=True,
+        )
+    except Exception as e:  # What can't be said is not a reason to not look at the other links
+        logging.error(f"Error answering to the message with a reddit link: {e}", exc_info=True)
+
+
 async def _send_submission(
     context: ContextTypes.DEFAULT_TYPE,
     destination: _Destination,
@@ -573,7 +627,10 @@ async def _send_submission(
     reload_with: asyncpraw.Reddit | None = None,
 ) -> bool:
     """
-    Send a post, and remember it (or the reason that it was not sent, when it is not going away)
+    Send a post, and remember it (or the reason that it was not sent, when it is not going away). A
+    post that has a video of YouTube is not sent if the bot can't download from YouTube (see
+    _can_download_from_youtube): it is not remembered either, so that the next run of a timer can
+    send it if the bot is set up by then, and whoever asked for it with a link is told
     :param context: Context of callback
     :param destination: Where to send the post
     :param submission: The post (a Submission of asyncpraw)
@@ -597,6 +654,16 @@ async def _send_submission(
 
     if reload_with is not None:
         post = await _reload_post(reload_with, submission, post)
+
+    # Without a way to download from YouTube the post could only go with the link of its video (and
+    # an error for the error chat), so it is not sent
+    if has_youtube_video(post) and not _can_download_from_youtube():
+        logging.info(
+            f"Reddit post {short_link} has a video of YouTube and none of YTDLP_COOKIES_FILE,"
+            " YTDLP_COOKIES and YTDLP_PROXY is set: not sending it"
+        )
+        await _tell_user(context, destination, phrases.REDDIT_POST_YOUTUBE_NOT_UPLOADED)
+        return False
 
     try:
         message_id = await _send_post(context, destination, post, reload_with is not None)
@@ -1581,7 +1648,10 @@ async def _post_link(
     """
     Get the post of a link, and send it if it is one that the bot sends: of one of its four
     subreddits, that is not for adults and was not taken down. Whoever asked for it is not told if
-    it is not (the link may be anything, and the bot doesn't answer to it)
+    it is not (the link may be anything, and the bot doesn't answer to it), except for a post of the
+    four subreddits that was taken down, and for one that has a video of YouTube when the bot can't
+    download from YouTube (see _send_submission): the link is of a post that was there, and it is not
+    sent for a reason that the bot knows, so it says it
     :param context: Context of callback
     :param connection: The connection to reddit
     :param destination: Where to send the post
@@ -1609,9 +1679,35 @@ async def _post_link(
         )
         return False
 
-    # The same posts that the timers don't send
-    if getattr(submission, "over_18", False) or getattr(submission, "removed_by_category", None):
+    # A post that was taken down (the timers don't send them either): whoever sent the link is told,
+    # as it is not that the link is wrong
+    removal = get_post_removal(submission)
+    if removal is not None:
+        logging.debug(f"The reddit post of the link {link.key} was taken down ({removal})")
+        await _tell_user(context, destination, _get_removal_text(removal, subreddit_name))
+        return False
+
+    # The posts for adults are not sent by the timers either, and nothing is said about them
+    if getattr(submission, "over_18", False):
         logging.debug(f"The reddit post of the link {link.key} is not for the group, ignoring it")
         return False
 
     return await _send_submission(context, destination, submission, state)
+
+
+def _get_removal_text(removal: str, subreddit_name: str) -> str:
+    """
+    Get what the bot says about a post that was taken down
+    :param removal: How it was taken down (a POST_* of reddit_post_utils.py)
+    :param subreddit_name: The subreddit of the post
+    :return: The text, in the language of the chat
+    """
+
+    if removal == POST_DELETED:
+        return phrases.REDDIT_POST_DELETED
+    if removal == POST_REMOVED_BY_MODERATORS:
+        return phrases.REDDIT_POST_REMOVED_BY_MODERATORS.format(
+            escape_valid_markdown_chars(subreddit_name)
+        )
+
+    return phrases.REDDIT_POST_REMOVED

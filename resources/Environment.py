@@ -266,7 +266,11 @@ REDDIT_VIDEO_HARD_SUBTITLES = Environment("REDDIT_VIDEO_HARD_SUBTITLES", default
 # Netscape format that yt-dlp reads), the text of that file itself (for a host where a file can't be
 # put: paste it as the value, it is used when there is no file) or the address of a proxy that
 # YouTube doesn't block lets it. When the connection to the site is cut (a host whose network blocks
-# YouTube), only a proxy can help. The link is sent when the video can't be downloaded
+# YouTube), only a proxy can help. The link is sent when the video can't be downloaded.
+# When none of these three has a value the bot is not set up for YouTube: a post that has a video of
+# YouTube is not sent (a timer goes on to the next hot post, and someone who sends the link of such a
+# post is told that the bot can't upload it), as it could only go with the link and an error report.
+# The videos of the other sites (Streamable, Vimeo...) are downloaded with none of them set
 YTDLP_COOKIES_FILE = Environment("YTDLP_COOKIES_FILE", can_be_empty=True)
 YTDLP_COOKIES = Environment("YTDLP_COOKIES", can_be_empty=True)
 YTDLP_PROXY = Environment("YTDLP_PROXY", can_be_empty=True)

@@ -263,6 +263,10 @@ VIDEO_LINK_HOSTS = (
     "twitch.tv",
     "redgifs.com",
 )
+# Of those, the ones of YouTube: it is the site that asks the programs that download from the address of a
+# hosting company to sign in ("Sign in to confirm you're not a bot"), which is what the settings
+# YTDLP_COOKIES_FILE, YTDLP_COOKIES and YTDLP_PROXY are for. Without any of them its videos are not downloaded
+YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
 # The most the picture of a video of one of those sites is let to be, in pixels of height (each of
 # these is tried, from the first, if the video is too big for Telegram): the best quality first
 EXTERNAL_VIDEO_HEIGHTS = (1080, 720, 480, 360)
@@ -1875,10 +1879,11 @@ def prepare_reddit_video(
     return video
 
 
-def is_video_link(url: str | None) -> bool:
+def _is_link_of(url: str | None, sites: tuple[str, ...]) -> bool:
     """
-    Check if an address is of a page of one of the sites of videos that the bot downloads from
+    Check if an address is of a page of one of some sites (or of a part of one: www.youtube.com is of youtube.com)
     :param url: The address
+    :param sites: The sites
     :return: True if it is
     """
 
@@ -1894,7 +1899,27 @@ def is_video_link(url: str | None) -> bool:
     if parsed.scheme not in ("http", "https"):
         return False
 
-    return any(host == site or host.endswith("." + site) for site in VIDEO_LINK_HOSTS)
+    return any(host == site or host.endswith("." + site) for site in sites)
+
+
+def is_video_link(url: str | None) -> bool:
+    """
+    Check if an address is of a page of one of the sites of videos that the bot downloads from
+    :param url: The address
+    :return: True if it is
+    """
+
+    return _is_link_of(url, VIDEO_LINK_HOSTS)
+
+
+def is_youtube_link(url: str | None) -> bool:
+    """
+    Check if an address is of a page of YouTube
+    :param url: The address
+    :return: True if it is
+    """
+
+    return _is_link_of(url, YOUTUBE_HOSTS)
 
 
 # -------------------------------------------------------------------------------------------------

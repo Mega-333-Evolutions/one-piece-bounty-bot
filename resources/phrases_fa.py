@@ -2461,3 +2461,14 @@ BROADCAST_GROUPS_COMPLETED = (
 BROADCAST_PLAYERS_COMPLETED = (
     f"{Emoji.ACCEPT}ارسال همگانی به بازیکنان تکمیل شد.\n\n*آمار ارسال همگانی*\n\n{{}}{{}}"
 )
+
+
+# پست‌های ردیتی که افراد لینکشان را می‌فرستند (reddit_service.py)
+REDDIT_POST_YOUTUBE_NOT_UPLOADED = (
+    f"{Emoji.NO} متأسفم، نمی‌توانم پست‌های ردیتی که لینک یوتیوب دارند را آپلود کنم."
+)
+REDDIT_POST_DELETED = f"{Emoji.DELETE} این پست ردیت توسط نویسنده‌اش حذف شده است."
+REDDIT_POST_REMOVED_BY_MODERATORS = (
+    f"{Emoji.DELETE} این پست ردیت توسط مدیران ساب‌ردیت r/{{}} حذف شده است."
+)
+REDDIT_POST_REMOVED = f"{Emoji.DELETE} این پست ردیت حذف شده است."

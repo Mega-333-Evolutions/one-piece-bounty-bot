@@ -29,7 +29,7 @@ from src.utils.reddit_markdown_utils import (
     get_link_text,
     reddit_markdown_to_blocks,
 )
-from src.utils.reddit_media_utils import RedditVideoSource, is_video_link
+from src.utils.reddit_media_utils import RedditVideoSource, is_video_link, is_youtube_link
 from src.utils.rich_message_utils import (
     MESSAGE_CHARACTER_LIMIT,
     RichText,
@@ -63,6 +63,20 @@ DESCRIPTION_SUMMARY = "Show Description"
 
 # What the author of a post is called when the user is gone
 DELETED_AUTHOR = "[deleted]"
+
+# What reddit says (removed_by_category) of a post that was taken down: by its author, or by the
+# moderators of its subreddit (AutoModerator is theirs). Anything else that it can say (reddit itself,
+# its spam filter, a takedown...) is a post that was removed
+DELETED_BY_AUTHOR_CATEGORIES = ("deleted", "author")
+REMOVED_BY_MODERATORS_CATEGORIES = ("moderator", "automod_filtered")
+# What the text of a post is, instead of its own, when it was taken down (it is what the bot looks at
+# when reddit says nothing else)
+DELETED_TEXT = "[deleted]"
+REMOVED_TEXT = "[removed]"
+# How a post was taken down (get_post_removal)
+POST_DELETED = "deleted"
+POST_REMOVED_BY_MODERATORS = "moderators"
+POST_REMOVED = "removed"
 # What the title of a post is when it has none (reddit always has one: this is only not to send a
 # heading without text, which Telegram would not take)
 UNTITLED_POST = "Reddit post"
@@ -1054,6 +1068,45 @@ def get_submission_subreddit_name(submission: Any) -> str:
 
     subreddit = _read(submission, "subreddit")
     return getattr(subreddit, "display_name", None) or str(subreddit or "")
+
+
+def has_youtube_video(post: RedditPost) -> bool:
+    """
+    Check if a post has a video of YouTube (a link that reddit shows as a video), which the bot can
+    only download when it is set up for it (YTDLP_COOKIES_FILE, YTDLP_COOKIES or YTDLP_PROXY)
+    :param post: The post
+    :return: True if one of its media is a video of YouTube
+    """
+
+    return any(item.is_external and is_youtube_link(item.url) for item in post.media)
+
+
+def get_post_removal(source: Any) -> str | None:
+    """
+    Check if a post was taken down, and by whom. Reddit still gives it (its title, its subreddit and
+    what says that it is gone), but without its media and its text
+    :param source: The post (a Submission of asyncpraw)
+    :return: POST_DELETED if its author deleted it, POST_REMOVED_BY_MODERATORS if the moderators of its
+    subreddit removed it (AutoModerator included), POST_REMOVED if it was removed in any other way,
+    None if it was not taken down
+    """
+
+    category = str(_read(source, "removed_by_category", "")).strip().lower()
+    if category in DELETED_BY_AUTHOR_CATEGORIES:
+        return POST_DELETED
+    if category in REMOVED_BY_MODERATORS_CATEGORIES:
+        return POST_REMOVED_BY_MODERATORS
+    if category:
+        return POST_REMOVED
+
+    # What reddit puts in the place of the text of a post that is gone, when it says no more than that
+    text = str(_read(source, "selftext", "")).strip()
+    if text == DELETED_TEXT:
+        return POST_DELETED
+    if text == REMOVED_TEXT:
+        return POST_REMOVED
+
+    return None
 
 
 def extract_post(submission: Any) -> RedditPost:

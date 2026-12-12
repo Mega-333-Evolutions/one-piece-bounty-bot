@@ -4601,7 +4601,7 @@ What you asked, in the order of your messages:
 - The message of the error chat says what it is: `Sign in to confirm you're not a bot`. **YouTube refuses to give the video to the address where the bot runs** (the address of a server). The code can't go around it: it needs the **cookies of a
   YouTube account** (`YTDLP_COOKIES_FILE`, or `YTDLP_COOKIES` with the text of the file, Netscape format) or a **proxy** that YouTube lets through (`YTDLP_PROXY`). Round 14 (9) has the details.
 - Use the cookies of an account that you can lose (YouTube can lock an account that a server uses), exported from your own browser into the host's secret, **never into a chat, and not into the code**. I can't try it from here.
-- Until then every post with a YouTube video is sent with its link and one report to the error chat, which is what you see.
+- Until then every post with a YouTube video is sent with its link and one report to the error chat, which is what you see. **Changed in Round 16 (2): with none of the three settings such a post is not sent at all** (a timer goes on to the next one).
 
 ### Files
 
@@ -4650,13 +4650,16 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
 - **What held the loop at 00:00 on Sunday** (1): the log does not tell it. The fix does not need to know, but the cause is still there.
 - A job is lost when the bot is **not running** at its time (1, a): not changed.
 
-## Round 16 (Dec 10 to Dec 11): the button with the link is centred and has no blue tint
+## Round 16 (Dec 10 to Dec 12): the button with the link is centred and has no blue tint, the posts with a YouTube video, and the posts that were taken down
 
-This round is pushed straight to `main` of the repository, one commit for each thing that you asked, so it is not a zip. Zip 34 is the commit `89f2e2e` (Round 15). The files that a commit changes are in its **Files** list.
+This round is pushed straight to `main` of the repository, one commit for each thing that you asked, so it is not a zip. Zip 34 is the commit `89f2e2e` (Round 15). Item 1 is the commit `a6aba37`; items 2 and 3 are the commit after it. The files that a commit changes are in its **Files** list.
 
 What you asked, in the order of your messages:
 
 1. (Dec 10, with a screenshot) "Why the reddit post link button is not in center?" Then: "If it can't be centred then remove that blue tint colour", and "From reddit post link button url alone not from flair".
+2. (Dec 10) "If the bot detects any post with yt link when this necessary yt envs are not set then it avoids choosing that post to auto post on reddit time", and "If the user sends a reddit link which has a yt preview then the bot says I can't upload reddit posts which contains yt links".
+3. (Dec 10) "If the user shared reddit post link and the reddit post was deleted/removed by the moderator of the subreddit then the bot says this reddit post was removed/deleted". For 2 and 3: "Ofcourse you can make the wordings better".
+4. (Dec 10) The JSON of the GIF of the Nico Robin bot, to make ours the same (Round 15, 5): see 4 below, **nothing of the GIF was changed yet**.
 
 ### 1. The button with the link is always centred, with a colour (`reddit_post_utils.py`, `reddit_service.py`, `Environment.py`, `rich_message_utils.py`)
 
@@ -4667,6 +4670,45 @@ What you asked, in the order of your messages:
 - **The code that goes away.** `inline_link_button` of `rich_message_utils.py` (Round 15) is out again, because nothing uses it: the file is the same as in zip 33. `DEFAULT_LINK_BUTTON_STYLE = "primary"` in `reddit_post_utils.py` is the colour of a link that is built with no colour
   (nothing in the bot does that; a row with no colour would be grey, which is what you did not want).
 - **Not verified in the apps.** In your screenshot the green row (`success`) is in the centre. `primary` and `danger` are the same kind of block with another colour, but I have not seen them in your app.
+
+### 2. A post with a video of YouTube, when the bot can't download from YouTube (`reddit_media_utils.py`, `reddit_post_utils.py`, `reddit_service.py`, `phrases_en.py`, `phrases_fa.py`, `Environment.py`)
+
+- **When it applies.** The bot is "set up for YouTube" when **at least one** of `YTDLP_COOKIES_FILE`, `YTDLP_COOKIES` and `YTDLP_PROXY` has a value (a value of only spaces is no value). **This is how I read "when these envs are not set": none of the three.**
+  With one of them set the bot downloads the video as before; and when YouTube still refuses, the post goes with its link and the error chat is told, as before. If you meant that **all three** are needed, it is one word (`any` -> `all` in `_can_download_from_youtube`).
+- **What a "post with a YouTube link" is.** A post whose preview is a **video of YouTube**: a link post that Reddit shows as a video (`rich:video`), also a crosspost of one. A link to YouTube that Reddit does **not** show as a video, and a text that has a YouTube address inside, are sent as they always were
+  (the bot has no video to download for them). The videos of the other sites (Vimeo, Streamable...) are downloaded as before, with none of the three set.
+- **The timers.** A post with a video of YouTube is passed over: the next hot post is tried (then the fallback subreddits, as for a subreddit that has nothing new). **It is not remembered as seen**, so if you set one of the three later it is sent in a later run, as long as it is among the hot posts.
+  The log has one `INFO` line for it (`Reddit post <link> has a video of YouTube and none of YTDLP_COOKIES_FILE, YTDLP_COOKIES and YTDLP_PROXY is set: not sending it`); it is not a warning, and the error chat is not told (it is not a fault). The check is made after the post is read again from its own page (Round 14, 7), because a list of hot posts may not say everything that a post has.
+- **The links.** Whoever sends the link of such a post (or a message with up to three links, as always) gets this as a **reply to the message with the link**:
+  - English: `❌ Sorry, I can't upload Reddit posts that contain YouTube links.`
+  - Persian: `❌ متأسفم، نمی‌توانم پست‌های ردیتی که لینک یوتیوب دارند را آپلود کنم.`
+  The language is the one of the group. If the bot can't write in the group, the error is logged (and does not stop the other links).
+- **Changed behaviour.** With none of the three settings, a post with a YouTube video **used to be sent with its link and one report to the error chat**; now it is not sent. That is what you asked for.
+
+### 3. A post that was taken down: the link says so (`reddit_post_utils.py`, `reddit_service.py`, `phrases_en.py`, `phrases_fa.py`)
+
+- **What the bot says.** When someone sends the link of a post of one of the four subreddits of the bot that was taken down, the bot replies to the message with the link:
+
+  | Taken down by | English | Persian |
+  |---|---|---|
+  | its author | `🗑 This Reddit post was deleted by its author.` | `🗑 این پست ردیت توسط نویسنده‌اش حذف شده است.` |
+  | the moderators of the subreddit | `🗑 This Reddit post was removed by the moderators of r/<subreddit>.` | `🗑 این پست ردیت توسط مدیران ساب‌ردیت r/<subreddit> حذف شده است.` |
+  | anyone else (Reddit, its spam filter, a legal request...) | `🗑 This Reddit post was removed.` | `🗑 این پست ردیت حذف شده است.` |
+
+- **How the bot knows.** From `removed_by_category` of the post: `deleted` and `author` are the author; `moderator` and `automod_filtered` are the moderators (AutoModerator is theirs); **anything else that is not empty** is "removed". When Reddit says nothing there, the text of the post is looked at:
+  a text that is exactly `[deleted]` is the author, `[removed]` is "removed". (Only an exact text: a post that has `[removed]` inside a longer text is a post.)
+- **What is not said.** The link of a post of **another** subreddit is not answered (as always: the link may be anything). A post for adults is not answered either, unless it was taken down (then it is said, as it is not a post that the bot would have sent anyway). A post that is fine is sent as always.
+  The timers skip a post that was taken down with no word, as before: nobody asked for it.
+- **Not looked at:** if the post that a **crosspost** came from was taken down (the crosspost itself is fine for Reddit, and the bot sends what Reddit gives it).
+- There is no pause between these answers: a message with three links of posts that were taken down gets three answers (it is the most that the bot looks at in a message).
+
+### 4. The GIF of the Nico Robin bot: what its JSON says, and what I need (nothing changed yet)
+
+- **What the JSON has**: a `heading`; a `buttons` block with **one** button (`cosply`, style `primary`, disabled: it is the flair of the post, as a button of its own); and an **`animation`** block (`video/mp4`, 9 s, 640x360, 313,951 bytes, with a thumbnail of 320x180, `need_autoplay: true`).
+  That the Bot API says `animation` (and not `video`) means that Telegram has the file **marked as animated**. The bot has done the same since Round 13 (10) and Round 14 (4): the file is marked as animated, with no sound, and the block has `autoplay` and `loop`.
+- **So the JSON does not show a difference by itself** in what the block is. What can differ is what Telegram **keeps** of our file (the Bot API would say `video` if it did not keep the mark), and I can't see that from the sandbox.
+  **What I need: forward one of the GIFs of our bot to the same bot that gave you the JSON, and send me its JSON** (no token). If it says `animation` like Nico's, then the difference is not in what the bot sends, and it is in how your app draws the viewer of a rich message; if it says `video`, I have the difference and I fix it.
+- I did **not** change the upload of the GIFs on a guess: a wrong guess could stop the GIFs from playing by themselves, and I can't try it against Telegram.
 
 ### Files (1)
 
@@ -4694,6 +4736,41 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
 ### What I could not verify (1)
 
 - Nothing was sent to the real Telegram (the sandbox has no network to it). So **not verified**: how the `primary` and `danger` rows look in your app, and that the row is in the centre in every app (the `success` one is in your screenshot).
+
+### Files (2)
+
+| File | What |
+|---|---|
+| `src/utils/reddit_media_utils.py` | `YOUTUBE_HOSTS`, `is_youtube_link`; `is_video_link` and it share `_is_link_of` |
+| `src/utils/reddit_post_utils.py` | `has_youtube_video`, `get_post_removal` and what it says (`POST_DELETED`, `POST_REMOVED_BY_MODERATORS`, `POST_REMOVED`) |
+| `src/service/reddit_service.py` | `_can_download_from_youtube`, `_tell_user`, the check of YouTube in `_send_submission`, the check of a post that was taken down in `_post_link`, `_get_removal_text` |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | 4 phrases: `REDDIT_POST_YOUTUBE_NOT_UPLOADED`, `REDDIT_POST_DELETED`, `REDDIT_POST_REMOVED_BY_MODERATORS`, `REDDIT_POST_REMOVED` |
+| `resources/Environment.py` | the comment of `YTDLP_COOKIES_FILE`, `YTDLP_COOKIES` and `YTDLP_PROXY` says what the bot does when none of them has a value |
+
+No new setting, no new package. **Changed behaviour**: with none of `YTDLP_COOKIES_FILE`, `YTDLP_COOKIES` and `YTDLP_PROXY` set, a post with a video of YouTube is not sent (before: sent with its link and an error report).
+
+### Tested (2)
+
+Everything runs with the code of the project; only Telegram, Reddit, YouTube and the clock are fake. The tests are not in the repository.
+
+- **Every suite of the project, together, on exactly the files of this commit: 34 suites, 4,138 checks, 0 failed** (31 that run two at a time, and 3 that run one after the other because they depend on time).
+  **The 14 suites that touch Telethon itself were also run against Telethon 1.46.0** (the one of the project is 1.45.0): 1,822 checks, 0 failed.
+- `test_r16_youtube_removed` is new (**262 checks**). The addresses of YouTube (`youtu.be`, `youtube.com` and its subdomains; not `notyoutube.com`, not `youtube.com.example.test`, not another scheme) and the posts that have a video of YouTube (a link post that Reddit shows as a video, a crosspost of one; not a link with no preview, not a text that has the address in it, not a video of Reddit, a picture or a gallery);
+  each of the three settings alone, all together, none, and a value of only spaces; the timer (the post is passed over and the next hot one is sent, it is not remembered, one `INFO` line, the error chat is not told, the fallback subreddit is tried, a video that is only seen when the page of the post is read again; with a setting, the video is downloaded as before);
+  the links (the reply, in English and Persian, in a topic, with each setting, three links in a message, and a notice that can't be sent: `Forbidden`, `NetworkError`, `RetryAfter` and an error that nobody expected, none of them stops the other links);
+  the posts that were taken down (each value of `removed_by_category`, the texts `[removed]` and `[deleted]`, the name of the subreddit, a post for adults, a post of another subreddit reached by a link that does not name it, a post that is fine, one that doesn't exist, the timers); and the four phrases in both languages.
+- `test_r13_service` (its YouTube cases) sets a proxy now: with none of the three settings the bot no longer sends a post with a YouTube video, which is the change of this commit.
+- **Mutation tests** (I changed the code on purpose, one place at a time, in the way that would bring each problem back, and each time a test failed): the new code **82 of 82** (81 the first time; the one that nobody noticed was a gap of my test, a post that was taken down in another subreddit reached by a link that does not name it, and it is noticed now),
+  the links 23 of 23, the service 25 of 25 and 62 of 62, the pure functions 14 of 14, the media of a post 63 of 63, and the 2 entries about the sites of videos that this round moved 2 of 2.
+- Lint: pyflakes finds nothing new in the 6 files (what it says of the two phrases files is what the repository already had); black (24.4.2, line length 99) wants no new place in any of them (`Environment.py` 5, `phrases_en.py` 6, `phrases_fa.py` 49: the same as before); the 6 files compile in Python 3.11, 3.12 and 3.13.
+- Secret scan of the files of this commit (file:line only): the same **3 lines** as before look like a secret to the scanner and are not (the example `API_HASH=0123456789abcdef...` and the example address of the database of the setup steps in these notes, and the address of the public gist of FastTelethon in a comment of `Environment.py`). Nothing new matched.
+
+### What I could not verify (2)
+
+- **Nothing was sent to the real Telegram, Reddit or YouTube** (the sandbox has no network to them), so **not verified**: what `removed_by_category` has for each way of taking a post down **today** (the values that I used are the ones that I know: `deleted`, `author`, `moderator`, `automod_filtered`, and for the rest
+  `reddit`, `anti_evil_ops`, `community_ops`, `legal_operations`, `copyright_takedown`, `content_takedown`; any other value is also "removed"); that the preview of a YouTube link of your subreddits is always `rich:video` (it is in my tests, which are built like the posts that I have seen);
+  how the notices (the emoji, the Persian words) look in your app. **The wording is mine: tell me the words that you want** and it is a change in 4 lines of each phrases file.
+- That a post that was **removed** by moderators still gives its `removed_by_category` to the account of the bot (Reddit hides the text and the media of it; the field is the one that the timers have used since Round 12 to skip these posts, so I expect it).
 
 ## Known limitations / things worth knowing
 

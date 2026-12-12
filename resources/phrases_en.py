@@ -2459,3 +2459,14 @@ BROADCAST_GROUPS_COMPLETED = (
 BROADCAST_PLAYERS_COMPLETED = (
     f"{Emoji.ACCEPT}Player broadcast completed.\n\n*Broadcast Statistics*\n\n{{}}{{}}"
 )
+
+
+# Reddit posts that people send the link of (reddit_service.py)
+REDDIT_POST_YOUTUBE_NOT_UPLOADED = (
+    f"{Emoji.NO} Sorry, I can't upload Reddit posts that contain YouTube links."
+)
+REDDIT_POST_DELETED = f"{Emoji.DELETE} This Reddit post was deleted by its author."
+REDDIT_POST_REMOVED_BY_MODERATORS = (
+    f"{Emoji.DELETE} This Reddit post was removed by the moderators of r/{{}}."
+)
+REDDIT_POST_REMOVED = f"{Emoji.DELETE} This Reddit post was removed."
