@@ -85,6 +85,7 @@ from src.service.message_service import (
 from src.utils.image_fetch import describe_error
 from src.utils.reddit_media_utils import (
     MAX_VIDEO_BYTES,
+    PreparedVideo,
     RedditMediaError,
     RedditMediaUnavailableError,
     download_animation,
@@ -109,6 +110,7 @@ from src.utils.reddit_post_utils import (
     build_rich_blocks_versions,
     extract_post,
     find_reddit_post_links,
+    get_made_video_kind,
     get_post_removal,
     get_submission_subreddit_name,
     has_youtube_video,
@@ -1148,11 +1150,39 @@ async def _prepare_videos(
             f"{'' if video.has_audio else 'out'} sound and {video.subtitle_count} subtitles"
         )
 
-        # What has sound is not a GIF (a GIF has none, and what is sent as one is played without it),
-        # whatever it was taken for: it is sent as the video that it is
-        if video.has_audio and plan.item.kind == ANIMATION:
-            logging.info(f"Reddit post {post.short_link}: it has sound, so it is sent as a video")
-            plan.item = replace(plan.item, kind=VIDEO)
+        _set_kind_of_made_video(post, plans, plan, video)
+
+
+def _set_kind_of_made_video(
+    post: RedditPost, plans: list[_MediaPlan], plan: _MediaPlan, video: PreparedVideo
+) -> None:
+    """
+    Make a video be sent as what its file is (see get_made_video_kind), whatever it was taken for: what
+    has sound is not a GIF (a GIF has none, and what is sent as one is played without it), and what has
+    none and is short is one, even when reddit doesn't call it that (it doesn't say it in every post,
+    and Telegram only shows "GIF" for what is sent as one)
+    :param post: The post
+    :param plans: The media of the post
+    :param plan: The video
+    :param video: The file that was made of it
+    :return: None
+    """
+
+    kind = get_made_video_kind(plan.item.kind, video.has_audio, video.duration)
+    if kind == plan.item.kind:
+        return
+
+    was = _get_media_name(plans, plan)
+    plan.item = replace(plan.item, kind=kind)
+    reason = (
+        "it has sound"
+        if video.has_audio
+        else f"it has no sound and lasts {video.duration} seconds"
+    )
+    logging.info(
+        f"Reddit post {post.short_link}: the {was} is sent as a {_get_media_name(plans, plan)},"
+        f" {reason}"
+    )
 
 
 async def _download_external_video(
@@ -1195,7 +1225,11 @@ async def _download_external_video(
     plan.width = video.width or plan.width
     plan.height = video.height or plan.height
     plan.duration = video.duration
-    logging.info(f"Reddit post {post.short_link}: video downloaded from {plan.item.url}")
+    logging.info(
+        f"Reddit post {post.short_link}: video downloaded from {plan.item.url}, with"
+        f"{'' if video.has_audio else 'out'} sound"
+    )
+    _set_kind_of_made_video(post, plans, plan, video)
 
 
 async def _download_media(
@@ -1332,6 +1366,13 @@ async def _send_rich_message(
                 duration=plan.duration,
             )
         )
+
+    # (what each media goes as: it is what decides the label that Telegram shows in its viewer, "GIF"
+    # or "Video")
+    logging.info(
+        f"Reddit post {post.short_link}: the message goes with "
+        f"{', '.join(item.kind for item in media) or 'no media'}"
+    )
 
     # (the database is asked here, and not in the thread that builds the message)
     max_description_length = _get_max_description_length()

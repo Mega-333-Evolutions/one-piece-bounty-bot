@@ -593,6 +593,27 @@ def _is_short_and_silent(video_source: RedditVideoSource) -> bool:
     )
 
 
+def get_made_video_kind(kind: str, has_audio: bool, duration: int | None) -> str:
+    """
+    Tell what a video is once its file is made, by the file and not by what reddit says of it: reddit
+    doesn't say in every post that a video has no sound (or that it is a GIF), and what Telegram is
+    given is the file. A file that has sound is a video (a GIF has none). One that has none and is no
+    longer than SILENT_GIF_MAX_SECONDS is a GIF: it is what plays by itself, on a loop. What is
+    neither (a long one that has no sound, one whose length is not known) is what it was taken for
+    :param kind: What the video was taken for (ANIMATION or VIDEO)
+    :param has_audio: True if the file has sound
+    :param duration: How long the video lasts, in seconds (None if it is not known)
+    :return: ANIMATION or VIDEO
+    """
+
+    if has_audio:
+        return VIDEO
+    if kind == VIDEO and duration is not None and 0 < duration <= SILENT_GIF_MAX_SECONDS:
+        return ANIMATION
+
+    return kind
+
+
 def _extract_video(source: Any) -> RedditMedia | None:
     """
     Get the video that reddit hosts (v.redd.it) in a post

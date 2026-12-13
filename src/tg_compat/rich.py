@@ -616,6 +616,30 @@ def _get_document_media(
     )
 
 
+def _check_animation_mark(document: types.Document, spec: MediaSpec) -> None:
+    """
+    Say (in the log) when Telegram made a plain video of what was uploaded as an animation: its viewer
+    says "Video" and not "GIF" for the document that has no mark of a GIF, whatever the block that
+    shows it says. It is not a reason to not send the message
+    :param document: The document that Telegram made
+    :param spec: The media that it is, as its block says
+    :return: None
+    """
+
+    if spec.kind != ANIMATION:
+        return
+
+    attributes = list(getattr(document, "attributes", None) or [])
+    if any(isinstance(attribute, types.DocumentAttributeAnimated) for attribute in attributes):
+        return
+
+    logger.warning(
+        "Telegram kept no mark of a GIF in the animation that was uploaded, it shows it as a video"
+        f" (mime type {document.mime_type}, {document.size} bytes, attributes:"
+        f" {', '.join(type(attribute).__name__ for attribute in attributes) or 'none'})"
+    )
+
+
 def _get_uploaded_from_result(result, spec: MediaSpec) -> UploadedMedia:
     """
     Get the media that Telegram made of a file that was uploaded
@@ -640,6 +664,8 @@ def _get_uploaded_from_result(result, spec: MediaSpec) -> UploadedMedia:
     document = getattr(result, "document", None)
     if not isinstance(document, types.Document):
         raise BadRequest(f"Telegram did not take the {spec.kind}")
+
+    _check_animation_mark(document, spec)
     return UploadedMedia(
         spec.kind,
         document.id,
