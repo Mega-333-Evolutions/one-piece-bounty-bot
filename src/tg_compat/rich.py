@@ -591,6 +591,15 @@ def _get_document_media(
     is_animation = spec.kind == ANIMATION
 
     attributes: list[types.TypeDocumentAttribute] = [types.DocumentAttributeFilename(file_name)]
+    # A GIF is told to Telegram the way that TDLib tells it (it is what the Bot API does, and the GIFs
+    # that it sends are GIFs): the mark of a GIF, and the attribute of video with its size and its
+    # duration, and nothing more. In particular, NOT nosound_video: that flag is not "this video has no
+    # sound", it is "show this as a video even if it has none", and with it Telegram takes the mark of a
+    # GIF off the file (it showed "Video" for the GIFs of the posts, and said so in the log). A GIF has
+    # no sound anyway (Telegram makes a GIF of a video that has none, unless it is told not to)
+    if is_animation:
+        attributes.append(types.DocumentAttributeAnimated())
+
     # A video that has no attribute of video is a file, which is not played where it is. What is
     # not known of the video is not left out for that: Telegram needs its size and its duration to
     # show it
@@ -600,18 +609,14 @@ def _get_document_media(
                 duration=float(spec.duration or 0),
                 w=int(spec.width or 1),
                 h=int(spec.height or 1),
-                supports_streaming=True,
-                nosound=True if is_animation else None,
+                supports_streaming=None if is_animation else True,
             )
         )
-    if is_animation:
-        attributes.append(types.DocumentAttributeAnimated())
 
     return types.InputMediaUploadedDocument(
         file=input_file,
         mime_type=mime_type,
         attributes=attributes,
-        nosound_video=True if is_animation else None,
         thumb=thumbnail,
     )
 

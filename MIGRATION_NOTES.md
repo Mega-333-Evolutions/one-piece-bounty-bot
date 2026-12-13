@@ -4659,7 +4659,7 @@ What you asked, in the order of your messages:
 1. (Dec 10, with a screenshot) "Why the reddit post link button is not in center?" Then: "If it can't be centred then remove that blue tint colour", and "From reddit post link button url alone not from flair".
 2. (Dec 10) "If the bot detects any post with yt link when this necessary yt envs are not set then it avoids choosing that post to auto post on reddit time", and "If the user sends a reddit link which has a yt preview then the bot says I can't upload reddit posts which contains yt links".
 3. (Dec 10) "If the user shared reddit post link and the reddit post was deleted/removed by the moderator of the subreddit then the bot says this reddit post was removed/deleted". For 2 and 3: "Ofcourse you can make the wordings better".
-4. (Dec 10, and Dec 12) The JSON of the GIF of the Nico Robin bot, and then the JSON of one of our own messages, to make ours the same (Round 15, 5): see 4 below. **Changed in the commit after the one of items 2 and 3.**
+4. (Dec 10 to Dec 13) The JSON of the GIF of the Nico Robin bot, the JSON of one of our own messages, and the log of the bot when the same post was sent again, to make our GIFs the same (Round 15, 5): see 4 below. **Solved in the code in two commits: the second one has the cause (a flag of the upload).**
 
 ### 1. The button with the link is always centred, with a colour (`reddit_post_utils.py`, `reddit_service.py`, `Environment.py`, `rich_message_utils.py`)
 
@@ -4702,27 +4702,31 @@ What you asked, in the order of your messages:
 - **Not looked at:** if the post that a **crosspost** came from was taken down (the crosspost itself is fine for Reddit, and the bot sends what Reddit gives it).
 - There is no pause between these answers: a message with three links of posts that were taken down gets three answers (it is the most that the bot looks at in a message).
 
-### 4. The GIF: what the two JSONs say, and what changed (`reddit_service.py`, `reddit_post_utils.py`, `rich.py`)
+### 4. The GIF showed "Video": the cause was one flag of the upload (`rich.py`, `reddit_media_utils.py`; the log and a rule in `reddit_post_utils.py`, `reddit_service.py`)
 
 - **Nico Robin's JSON (Dec 10)**: a `heading`; a `buttons` block with **one** button (`cosply`, style `primary`, disabled: the flair of the post); and an **`animation`** block (`video/mp4`, 9 s, 640x360, 313,951 bytes, a thumbnail of 320x180, `need_autoplay: true`).
   The Bot API says `animation` (and not `video`) when Telegram has the file **marked as animated**.
-- **The JSON of our message (Dec 12)** is of the message of the post "Quite Possibly The Most SICK Entrance I Have Ever Seen:" that the bot sent on **Dec 8 at 07:22 IST**. Its media is a **`video`** block (`video/mp4`, 8 s, 800x450, 2,428,117 bytes, a thumbnail of 320x180), **with no `need_autoplay`**.
-  So that message was **not** a GIF for Telegram: its viewer says "Video", which is what you saw. The rest is the same kind of message as Nico's (the flair as a disabled `success` button, "Show Description", the centred `danger` button).
-- **What that says**: **most likely** the bot sent it as a **video** (the blocks of what the bot takes for a GIF have autoplay and loop, and this one shows none). The other possibility is that the bot sent a GIF and Telegram did not keep the mark of a GIF; the JSON alone can't tell the two apart
-  (I don't know if the Bot API writes the autoplay of a `video` block). I can't see Reddit from here (it refuses the sandbox), so **I don't know what Reddit said of that post** (`is_gif`, `has_audio`).
-  And **I don't know which version of the code made that message**: it is from 48 minutes after the push of the commit `7dfc38e` (Dec 8, 06:34 IST); if the Space had not restarted yet, it was made by the code of Dec 2, which took a video of Reddit for a GIF **only when Reddit said `is_gif`**.
-  The GIF rule of `7dfc38e` and the one of today are the same (I compared the files).
-- **A gap that I found in that rule, and closed.** A video of Reddit was a GIF when Reddit said `is_gif`, or when Reddit said that it has **no sound** and it lasts 30 seconds or less. A short video of which **Reddit says nothing about the sound** (the field is not in every post), or says that it has
-  sound while its file has none, was a **video** even if the file was silent. Now **the finished file decides**:
-  - the file **has sound** -> video (as before);
-  - the file has **no sound and lasts 30 seconds or less** (`SILENT_GIF_MAX_SECONDS`) -> **GIF**, whatever Reddit called it;
-  - a GIF that Reddit says is one stays a GIF whatever its length; a silent video that lasts more than 30 seconds, or whose length is not known, stays what it was.
-  It is for the videos of Reddit and also for the ones of other sites that the bot downloads (RedGIFs...: no sound, a few seconds: they were videos before). A **video that has sound is never a GIF**, as before.
-- **What the log says now** (to see why a post was sent as it was): the line that was there (`Reddit post <link>: reddit says ...; sent as ...`) is what Reddit said; a new `INFO` line `the video is sent as a GIF, it has no sound and lasts 8 seconds` when the finished file changes what the post is
-  (and the same for `the GIF is sent as a video, it has sound`); a new `INFO` line `the message goes with animation` (or `video`, `photo`...) with what is really given to Telegram; and a `WARNING` `Telegram kept no mark of a GIF in the animation that was uploaded, it shows it as a video (mime type, bytes, attributes)`
-  if what Telegram answers to the upload of a GIF has no mark of a GIF in it (that would be the other possible cause of "Video": the bot sent a GIF and Telegram did not keep it as one). The message is sent either way.
-- **What I did not change**: the upload of the GIFs (the attributes that Telegram is told: video with no sound, animated, `nosound_video`). Nothing says that it is wrong, and a change on a guess could stop the GIFs from playing by themselves, which I can't try against Telegram.
-- **To see it**: send the link of the same post in the group again (the bot sends it as a reply, with the code of today), forward the new message to the same JSON bot. If the media says `animation`, it is solved. If it still says `video`, send me the lines of the log of that post: the one that starts `Reddit post https://redd.it/1y0uwf6: reddit says`, the one with `the message goes with`, and the `WARNING` if there is one.
+- **The JSON of our message** (Dec 12; the message is of Dec 8, 07:22 IST) and **the one of the same post sent again on Dec 13** (15:11 IST) are the same: the media is a **`video`** block (`video/mp4`, 8 s, 800x450, 2,428,117 bytes) with no `need_autoplay`.
+  The rest is the same kind of message as Nico's (the flair as a disabled button, "Show Description", the centred button of the link).
+- **The log of Dec 13** says what happened, in order:
+  - `reddit says post_hint=image, is_video=False, ... link=i.redd.it.gif, variants=gif+mp4; sent as animation (i.redd.it, 2 more places)`: the post is a GIF of i.redd.it, and **the bot took it for a GIF**;
+  - `GIF downloaded, 2371 KB`: it is the size of the file that was uploaded (2,428,117 bytes): the mp4 copy that Reddit has of its GIF, which the bot sends as it is;
+  - `the message goes with animation`: what the bot gave to Telegram is a GIF;
+  - `WARNING ... Telegram kept no mark of a GIF in the animation that was uploaded, it shows it as a video (mime type video/mp4, 2428117 bytes, attributes: DocumentAttributeVideo, DocumentAttributeFilename)`:
+    the bot did send the mark of a GIF, and **what Telegram made of the upload has none**.
+- **The cause**: the upload told Telegram `nosound_video = true` for every GIF (since Round 13/14), as if it said "this video has no sound". **It does not say that.** The documentation of Telegram for `inputMediaUploadedDocument` says of it
+  "Whether to send the file as a video even if it doesn't have an audio track", and that with it the attribute of animation is **not applied, even to a video that has no sound**. The docstring of `send_file` in Telethon says the same: "If set to True, the video will be displayed in Telegram as a video".
+  So the bot asked Telegram to show each GIF as a video, and Telegram did it. (It was written from the old description of the flag, "the document is a video file with no audio tracks".)
+- **What changed**:
+  - **What Telegram is told of a GIF** (`_get_document_media`): the file name, the **mark of a GIF**, and the attribute of video with its duration and its size, which is what TDLib (the Bot API) tells. **No `nosound_video`**, and no `nosound` or `supports_streaming` on the attribute of video. What is told of a video is as before.
+  - **The file of a GIF** (`fit_animation`): the documentation of Telegram says that its GIFs are "MPEG4 (h264) videos without sound". The file of this post was the mp4 of Reddit, sent as it came, and **I can't know if it has a sound track** (a file that has one is a video for Telegram, silent or not).
+    Now a GIF whose file has a sound track **loses the track** (the picture is copied, not made again: it is fast and loses nothing), one that is not H.264 is made H.264, and one with a side longer than 1280 is made smaller (as before).
+    There is an `INFO` line when it does one of them: `A GIF was fitted for Telegram: its sound track (aac) was taken out`.
+  - The `WARNING` of the commit before stays: if Telegram still takes the mark off, the log says so, and says what it has instead.
+- **The rule of the commit before** (a video whose finished file has no sound and lasts 30 seconds or less is a GIF, whatever Reddit calls it, see Files (3)) was written when the cause was thought to be the classification.
+  **It was not the cause for this post** (the bot had taken it for a GIF). It stays: it is the same idea as the rule that was already there for a video that Reddit says has no sound, and it also covers the videos that Reddit says nothing of and the ones of other sites (RedGIFs...).
+- **To see it**: send the link of the same post in the group again, and forward the new message to the same JSON bot: the media should say `animation`, with `need_autoplay: true`, like Nico's. If it still says `video`, send me the line `WARNING ... Telegram kept no mark of a GIF`
+  of that post, and the line `A GIF was fitted for Telegram` if there is one.
 
 ### Files (1)
 
@@ -4815,6 +4819,34 @@ Everything runs with the code of the project; only Telegram, Reddit, YouTube and
 - **Nothing was sent to the real Telegram, Reddit or YouTube.** So **not verified**: that your app says "GIF" for the message that the bot sends now (it should: it is the same kind of block as Nico's `animation`, with the mark of a GIF on the file); what Reddit says (`is_gif`, `has_audio`) for the post of Dec 8;
   and whether the cause of your "Video" was the classification (what this commit fixes when the file is silent) or Telegram not keeping the mark (what the new `WARNING` would show). **If it is still "Video", the lines of the log of that post tell which one.**
 - A video that has a **sound track that is silent** (the file has sound, but nobody can hear it) is still a video: only a file with no sound at all is taken for a GIF.
+
+### Files (4)
+
+| File | What |
+|---|---|
+| `src/tg_compat/rich.py` | `_get_document_media`: a GIF is told to Telegram as TDLib tells it (file name, mark of a GIF, video with duration and size), with **no `nosound_video`**, no `nosound` and no `supports_streaming`; a video is told as before |
+| `src/utils/reddit_media_utils.py` | `fit_animation`: a GIF whose file has a sound track loses it (the picture is copied), one that is not H.264 is made H.264, one that is too big is made smaller (as before); `INFO` line of what it did |
+
+No new setting, no new package. **Changed behaviour**: the GIFs of the posts are uploaded as GIFs (Telegram keeps the mark), and their file has no sound track.
+
+### Tested (4)
+
+Everything runs with the code of the project and a real ffmpeg; only Telegram and Reddit are fake. The tests are not in the repository.
+
+- **The 34 suites of the earlier rounds were not run again for this commit either** (see Tested (3)); the last time was on `4499ca3`.
+- `test_r16_gif_upload` (**51 checks**): what is told to Telegram of a GIF (no `nosound_video`, the mark of a GIF, the attribute of video with its duration and size, none of `nosound` or `supports_streaming`, the thumbnail, the request can be made into bytes), of a video (as before), and of a GIF that stayed a `.gif` file;
+  `fit_animation` with real files made by ffmpeg: H.264 with no sound (the same file, nothing said), with a sound track (the track is gone, the picture is the same **frame by frame**, the first file is removed, the log says it), with a **silent** track (it goes too), MPEG-4 part 2 (made H.264), 1920x1080 with sound (1280x720, H.264, no sound),
+  the limit (1280x720 is left, 1290x720 is made smaller with even sides), a `.gif` file (left; too big: made a video), a file that ffmpeg can't read (left, nothing said), no ffmpeg (left), ffmpeg that fails or makes an empty file (left, a warning, the file is not removed); and through `_fit_media` of the service (a GIF with sound loses it, a video keeps its sound).
+- `test_r16_gif_kind` (80 checks, of the commit before) passes again.
+- **Mutation tests**: **20 of 20** (`nosound_video` back for GIFs, or for every video; no mark of a GIF, or on videos too; `supports_streaming` or `nosound` on a GIF; the sound, the codec or the size not looked at; a `.gif` file or a file that can't be read taken for not H.264; the limit at 1280 exclusive;
+  the picture always made again instead of copied; the sound kept; the first file not removed, or the wrong one; an empty file accepted; no log; the service not fitting GIFs).
+- Lint: black (line length 99) wants no place in the 2 files; pyflakes finds nothing; they compile in Python 3.13 (this time only that version) and parse for 3.10 to 3.12. Secret scan of the 3 files of this commit (file:line only): nothing matched in the 2 code files; in these notes only what it always flags (see Tested (3)).
+
+### What I could not verify (4)
+
+- **Nothing was sent to the real Telegram.** So **not verified**: that Telegram keeps the mark of a GIF now and your app says "GIF". What says that it should: the documentation of Telegram and the docstring of Telethon about `nosound_video`, and the log of Dec 13, in which the mark was gone with that flag and nothing else was found.
+- **Whether the mp4 of Reddit for this post has a sound track** (I can't download it from here). The code takes the track out if there is one, and says so in the log, so the next log tells.
+- If it still says "Video" after this, **the cause is not this one only**, and the `WARNING` and the line of the fit say what the file and Telegram's answer were.
 
 ## Known limitations / things worth knowing
 

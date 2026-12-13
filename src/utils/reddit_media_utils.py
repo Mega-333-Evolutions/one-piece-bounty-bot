@@ -2437,23 +2437,57 @@ def _convert_gif_to_video(path: str) -> str:
 
 def fit_animation(path: str) -> str:
     """
-    Make a video that is sent as a GIF one that the apps of Telegram show as one: they do it only when
-    none of the sides of the video is longer than ANIMATION_MAX_SIDE. A video that is bigger is made
-    smaller (it keeps its shape, and has no sound: a GIF has none). It blocks, so it has to run in a
-    thread
+    Make a video that is sent as a GIF one that Telegram takes for a GIF. Its GIFs are H.264 videos with
+    no sound: a file that has a sound track is a video for it (even a silent track), and the apps of
+    Telegram show a video as a GIF only when none of its sides is longer than ANIMATION_MAX_SIDE. So a
+    file that has a sound track loses it (its picture is copied as it is), and one that is bigger, or is
+    not H.264, is made smaller, or H.264 (it keeps its shape; a GIF is not made bigger). It blocks, so it
+    has to run in a thread
     :param path: The file of the video
-    :return: The same file if it is small enough, or ffmpeg can't make it smaller (the GIF is sent as
-    it is then, which is a video that is not shown as a GIF), or the file of the smaller video (the
-    first one is removed then)
+    :return: The same file if it is as it has to be, or ffmpeg can't make it so (the GIF is sent as it is
+    then, which can be a video that is not shown as a GIF), or the file that was made (the first one is
+    removed then)
     """
 
     info = probe_video(path)
-    if not info.width or not info.height or max(info.width, info.height) <= ANIMATION_MAX_SIDE:
+    is_too_big = bool(
+        info.width and info.height and max(info.width, info.height) > ANIMATION_MAX_SIDE
+    )
+    # (what stays a GIF, as a file, has "gif" for codec, and what ffmpeg can't read has none: neither is
+    # touched for its codec)
+    is_not_h264 = info.video_codec not in (None, "h264", "gif")
+    has_sound = info.audio_codec is not None
+    if not (is_too_big or is_not_h264 or has_sound):
         return path
 
     ffmpeg = get_ffmpeg_path()
     if not ffmpeg:
         return path
+
+    changes = []
+    if has_sound:
+        changes.append(f"its sound track ({info.audio_codec}) was taken out")
+    if is_too_big:
+        changes.append(f"it was made smaller ({info.width}x{info.height})")
+    if is_not_h264:
+        changes.append(f"it was made H.264 ({info.video_codec})")
+
+    if is_too_big or is_not_h264:
+        picture = [
+            "-c:v",
+            "libx264",
+            "-preset",
+            BURN_IN_PRESET,
+            "-crf",
+            str(BURN_IN_CRF),
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            ANIMATION_SCALE_FILTER,
+        ]
+    else:
+        # Only the sound goes: the picture is copied as it is (fast, and nothing of it is lost)
+        picture = ["-c:v", "copy"]
 
     output_path = generate_temp_file_path(".mp4")
     try:
@@ -2468,16 +2502,7 @@ def fit_animation(path: str) -> str:
                 "-i",
                 path,
                 "-an",
-                "-c:v",
-                "libx264",
-                "-preset",
-                BURN_IN_PRESET,
-                "-crf",
-                str(BURN_IN_CRF),
-                "-pix_fmt",
-                "yuv420p",
-                "-vf",
-                ANIMATION_SCALE_FILTER,
+                *picture,
                 "-movflags",
                 "+faststart",
                 output_path,
@@ -2488,11 +2513,12 @@ def fit_animation(path: str) -> str:
     except (RedditMediaError, OSError) as e:
         _remove_quietly(output_path)
         logging.warning(
-            f"A GIF of {info.width}x{info.height} is sent as it is, ffmpeg could not make it"
-            f" smaller ({e})"
+            f"A GIF of {info.width}x{info.height} is sent as it is, ffmpeg could not fit it for"
+            f" Telegram ({e})"
         )
         return path
 
+    logging.info(f"A GIF was fitted for Telegram: {', '.join(changes)}")
     _remove_quietly(path)
     return output_path
 
