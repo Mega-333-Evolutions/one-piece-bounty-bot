@@ -2470,3 +2470,140 @@ REDDIT_POST_REMOVED_BY_MODERATORS = (
     f"{Emoji.DELETE} This Reddit post was removed by the moderators of r/{{}}."
 )
 REDDIT_POST_REMOVED = f"{Emoji.DELETE} This Reddit post was removed."
+
+
+# Reddit settings of a group chat (/settings -> Reddit, screen_settings_reddit.py)
+GRP_KEY_SETTINGS_REDDIT = "Reddit"
+GRP_REDDIT_ON = "On"
+GRP_REDDIT_OFF = "Off"
+GRP_REDDIT_NONE = "None"
+GRP_REDDIT_HOURS = "{}h"
+GRP_REDDIT_MINUTES = "{}m"
+
+# Main screen
+GRP_TXT_SETTINGS_REDDIT = "*Reddit*\n\n{}\n\nChoose what you want to change."
+GRP_TXT_SETTINGS_REDDIT_STATUS = "Reddit posts: *{}*"
+GRP_TXT_SETTINGS_REDDIT_SUBREDDITS = "Subreddits: *{}*"
+GRP_TXT_SETTINGS_REDDIT_POSTS_EVERY = "Posts: every *{}*, at the start of the hour \\(*{}*\\)"
+GRP_TXT_SETTINGS_REDDIT_POSTS_EVERY_NO_TIMEZONE = "Posts: every *{}*, counted from the last post"
+GRP_TXT_SETTINGS_REDDIT_POSTS_INSTANT = "Posts: *as soon as they are posted on a subreddit*"
+GRP_TXT_SETTINGS_REDDIT_POSTS_NONE = "Posts: *none* \\(the frequency is off\\)"
+GRP_TXT_SETTINGS_REDDIT_NEXT_POST = "Next post: *{}*"
+GRP_TXT_SETTINGS_REDDIT_LINKS = "Links: *{}*"
+GRP_TXT_SETTINGS_REDDIT_NO_SUBREDDITS = (
+    f"{Emoji.WARNING} Turn on at least one subreddit, or I have nothing to post."
+)
+GRP_KEY_REDDIT_SWITCH = "Reddit"
+GRP_KEY_REDDIT_SUBREDDITS = "Subreddits ({}/{})"
+GRP_KEY_REDDIT_LINKS = "Links"
+GRP_KEY_REDDIT_FREQUENCY = "Frequency: {}"
+GRP_KEY_REDDIT_TIMEZONE = "Time zone"
+GRP_KEY_REDDIT_INSTANT = "Instant posts"
+GRP_KEY_REDDIT_DELETE_PREVIOUS = "Delete previous"
+GRP_KEY_REDDIT_AUTO_DELETE = "Auto delete: {}"
+GRP_KEY_REDDIT_CAPACITY = "Capacity: {}"
+
+# Subreddits
+GRP_TXT_REDDIT_SUBREDDITS = (
+    "*Subreddits*\n\nI post from the enabled subreddits one after the other, in this order. You can"
+    " set up to {} subreddits.\n\nTap a subreddit to turn it on or off."
+)
+GRP_TXT_REDDIT_SUBREDDITS_EDIT = (
+    f"*Subreddits*\n\nTap {Emoji.EDIT} to change a subreddit and {Emoji.DELETE} to remove it, or"
+    " go back to the default subreddits."
+)
+GRP_KEY_REDDIT_SUBREDDIT_ADD = Emoji.CREATE + " Add"
+GRP_KEY_REDDIT_SUBREDDIT_EDIT = Emoji.EDIT + " Edit"
+GRP_KEY_REDDIT_SUBREDDIT_DEFAULTS = Emoji.RESET + " Default subreddits"
+GRP_KEY_REDDIT_SUBREDDIT_DONE = Emoji.ACCEPT + " Done"
+GRP_TXT_REDDIT_SUBREDDIT_ADD_PROMPT = (
+    "*Add a subreddit*\n\nReply to this message with the name of the subreddit \\(for example"
+    " r/OnePiece\\) or its link."
+)
+GRP_TXT_REDDIT_SUBREDDIT_EDIT_PROMPT = (
+    "*Change r/{}*\n\nReply to this message with the name of the subreddit that should replace it,"
+    " or its link."
+)
+GRP_REDDIT_ERROR = f"{Emoji.WARNING} {{}}\n\n"
+GRP_REDDIT_SUBREDDIT_INVALID = (
+    "That is not a valid subreddit name. Use letters, numbers and underscores only \\(2 to 21"
+    " characters\\)."
+)
+GRP_REDDIT_SUBREDDIT_ALREADY = "r/{} is already in the list."
+GRP_REDDIT_SUBREDDIT_FULL = "The list is full. Remove a subreddit first \\(the maximum is {}\\)."
+GRP_REDDIT_SUBREDDIT_NOT_FOUND = "I couldn't find r/{} on Reddit."
+GRP_REDDIT_SUBREDDIT_PRIVATE = "r/{} is private or banned, so I can't use it."
+GRP_REDDIT_SUBREDDIT_NSFW = "r/{} is an adult \\(NSFW\\) subreddit, so I can't use it."
+GRP_REDDIT_SUBREDDIT_UNAVAILABLE = "I can't reach Reddit right now. Try again in a few minutes."
+
+# Links
+GRP_TXT_REDDIT_LINKS = (
+    "*Links*\n\nI can upload the Reddit post of a link that someone sends in this chat."
+    "\n\nWho can send links: admins only, or everyone"
+    "\nWhich subreddits: only the enabled ones, or all of them"
+)
+GRP_KEY_REDDIT_LINKS_SWITCH = "Upload posts from links"
+GRP_KEY_REDDIT_LINKS_ADMINS = "Admins only"
+GRP_KEY_REDDIT_LINKS_EVERYONE = "Everyone"
+GRP_KEY_REDDIT_LINKS_ENABLED_SUBREDDITS = "Enabled subreddits"
+GRP_KEY_REDDIT_LINKS_ALL_SUBREDDITS = "All subreddits"
+GRP_KEY_REDDIT_LINKS_DELETE = "Delete the link after posting"
+GRP_REDDIT_LINKS_ADMINS = "admins only"
+GRP_REDDIT_LINKS_EVERYONE = "everyone"
+GRP_REDDIT_LINKS_ENABLED_SUBREDDITS = "enabled subreddits"
+GRP_REDDIT_LINKS_ALL_SUBREDDITS = "all subreddits"
+GRP_REDDIT_LINKS_DELETE = "link deleted"
+# Popups (a popup is limited to 200 characters)
+GRP_REDDIT_LINKS_DELETE_NOT_ADMIN = (
+    f"{Emoji.DELETE} This is on, but I'm not an admin here, so I can't delete the links people"
+    ' send.\n\nMake me an admin with "Delete messages" for it to work.'
+)
+GRP_REDDIT_LINKS_DELETE_NOT_GRANTED = (
+    f"{Emoji.DELETE} This is on, but I don't have the"
+    ' "Delete messages" permission, so I can\'t delete the links people send.\n\nGive me that'
+    " permission for it to work."
+)
+
+# Frequency
+GRP_TXT_REDDIT_FREQUENCY = (
+    "*Frequency*\n\nHow often I send a Reddit post. Each post comes from the next enabled subreddit"
+    " in the list.\n\nEvery: *{}*{}"
+)
+GRP_TXT_REDDIT_LOCKED = (
+    f"\n\n{Emoji.WARNING} *Instant posts* are on, so this setting is off. Turn them off to use it."
+)
+GRP_TXT_REDDIT_NEXT_POST = "\nNext post: *{}*"
+# Popup
+GRP_REDDIT_LOCKED = (
+    f'{Emoji.WARNING} This setting is off while "Instant posts" is on.\n\nTurn Instant posts off to'
+    " use it."
+)
+
+# Time zone
+GRP_TXT_REDDIT_TIMEZONE = (
+    "*Time zone*\n\nCurrent time: *{}*\nTime zone: *{}* \\({}\\)\n\nPosts are sent at the start of"
+    " the hour in this time zone.{}"
+)
+GRP_KEY_REDDIT_TIMEZONE_CHANGE = Emoji.CHANGE + " Change time zone"
+GRP_KEY_REDDIT_TIMEZONE_DEFAULT = Emoji.RESET + " Default ({})"
+GRP_TXT_REDDIT_TIMEZONE_PROMPT = (
+    "*Time zone*\n\nReply to this message with a location name \\(city, region, state or"
+    " country\\)."
+)
+GRP_REDDIT_TIMEZONE_INVALID = (
+    "I couldn't find that location. Send a correct location name \\(city, region, state or"
+    " country\\)."
+)
+GRP_REDDIT_TIMEZONE_UNAVAILABLE = (
+    "I can't look up locations right now. Try again in a few minutes."
+)
+
+# Auto delete and capacity
+GRP_TXT_REDDIT_AUTO_DELETE = (
+    "*Auto delete*\n\nHow long to keep the Reddit posts I send before I delete them."
+    "\n\nCurrent setting: *{}*"
+)
+GRP_TXT_REDDIT_CAPACITY = (
+    "*Capacity*\n\nHow many of my latest Reddit posts to keep. The older ones are deleted."
+    "\n\nCurrent setting: *{}*"
+)

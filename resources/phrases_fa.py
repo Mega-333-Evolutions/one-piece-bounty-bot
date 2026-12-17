@@ -2472,3 +2472,138 @@ REDDIT_POST_REMOVED_BY_MODERATORS = (
     f"{Emoji.DELETE} این پست ردیت توسط مدیران ساب‌ردیت r/{{}} حذف شده است."
 )
 REDDIT_POST_REMOVED = f"{Emoji.DELETE} این پست ردیت حذف شده است."
+
+
+# تنظیمات ردیت یک چت گروه (/settings -> ردیت، screen_settings_reddit.py)
+GRP_KEY_SETTINGS_REDDIT = "ردیت"
+GRP_REDDIT_ON = "روشن"
+GRP_REDDIT_OFF = "خاموش"
+GRP_REDDIT_NONE = "هیچ‌کدام"
+GRP_REDDIT_HOURS = "{} ساعت"
+GRP_REDDIT_MINUTES = "{} دقیقه"
+
+# صفحه اصلی
+GRP_TXT_SETTINGS_REDDIT = "*ردیت*\n\n{}\n\nچه چیزی را می‌خواهید تغییر دهید؟"
+GRP_TXT_SETTINGS_REDDIT_STATUS = "پست‌های ردیت: *{}*"
+GRP_TXT_SETTINGS_REDDIT_SUBREDDITS = "ساب‌ردیت‌ها: *{}*"
+GRP_TXT_SETTINGS_REDDIT_POSTS_EVERY = "ارسال: هر *{}*، در ابتدای هر ساعت \\(*{}*\\)"
+GRP_TXT_SETTINGS_REDDIT_POSTS_EVERY_NO_TIMEZONE = "ارسال: هر *{}*، از زمان آخرین پست"
+GRP_TXT_SETTINGS_REDDIT_POSTS_INSTANT = "ارسال: *به محض انتشار پست در یک ساب‌ردیت*"
+GRP_TXT_SETTINGS_REDDIT_POSTS_NONE = "ارسال: *هیچ* \\(فاصله زمانی خاموش است\\)"
+GRP_TXT_SETTINGS_REDDIT_NEXT_POST = "پست بعدی: *{}*"
+GRP_TXT_SETTINGS_REDDIT_LINKS = "لینک‌ها: *{}*"
+GRP_TXT_SETTINGS_REDDIT_NO_SUBREDDITS = (
+    f"{Emoji.WARNING} حداقل یک ساب‌ردیت را روشن کنید، وگرنه چیزی برای ارسال ندارم."
+)
+GRP_KEY_REDDIT_SWITCH = "ردیت"
+GRP_KEY_REDDIT_SUBREDDITS = "ساب‌ردیت‌ها ({}/{})"
+GRP_KEY_REDDIT_LINKS = "لینک‌ها"
+GRP_KEY_REDDIT_FREQUENCY = "فاصله زمانی: {}"
+GRP_KEY_REDDIT_TIMEZONE = "منطقه زمانی"
+GRP_KEY_REDDIT_INSTANT = "پست فوری"
+GRP_KEY_REDDIT_DELETE_PREVIOUS = "حذف پست قبلی"
+GRP_KEY_REDDIT_AUTO_DELETE = "حذف خودکار: {}"
+GRP_KEY_REDDIT_CAPACITY = "ظرفیت: {}"
+
+# ساب‌ردیت‌ها
+GRP_TXT_REDDIT_SUBREDDITS = (
+    "*ساب‌ردیت‌ها*\n\nاز ساب‌ردیت‌های فعال به ترتیب این فهرست و به نوبت پست می‌گذارم. تا {}"
+    " ساب‌ردیت می‌توانید تنظیم کنید.\n\nروی هر ساب‌ردیت بزنید تا روشن یا خاموش شود."
+)
+GRP_TXT_REDDIT_SUBREDDITS_EDIT = (
+    f"*ساب‌ردیت‌ها*\n\nبا {Emoji.EDIT} یک ساب‌ردیت را تغییر دهید و با {Emoji.DELETE} آن را حذف"
+    " کنید، یا به ساب‌ردیت‌های پیش‌فرض برگردید."
+)
+GRP_KEY_REDDIT_SUBREDDIT_ADD = Emoji.CREATE + " افزودن"
+GRP_KEY_REDDIT_SUBREDDIT_EDIT = Emoji.EDIT + " ویرایش"
+GRP_KEY_REDDIT_SUBREDDIT_DEFAULTS = Emoji.RESET + " ساب‌ردیت‌های پیش‌فرض"
+GRP_KEY_REDDIT_SUBREDDIT_DONE = Emoji.ACCEPT + " تمام"
+GRP_TXT_REDDIT_SUBREDDIT_ADD_PROMPT = (
+    "*افزودن ساب‌ردیت*\n\nروی این پیام ریپلای کنید و نام ساب‌ردیت \\(مثلاً r/OnePiece\\) یا لینک"
+    " آن را بفرستید."
+)
+GRP_TXT_REDDIT_SUBREDDIT_EDIT_PROMPT = (
+    "*تغییر r/{}*\n\nروی این پیام ریپلای کنید و نام ساب‌ردیتی که جایگزین آن می‌شود، یا لینکش را"
+    " بفرستید."
+)
+GRP_REDDIT_ERROR = f"{Emoji.WARNING} {{}}\n\n"
+GRP_REDDIT_SUBREDDIT_INVALID = (
+    "این نام ساب‌ردیت معتبر نیست. فقط از حروف انگلیسی، عدد و زیرخط استفاده کنید \\(2 تا 21"
+    " نویسه\\)."
+)
+GRP_REDDIT_SUBREDDIT_ALREADY = "r/{} از قبل در فهرست هست."
+GRP_REDDIT_SUBREDDIT_FULL = "فهرست پر است. ابتدا یک ساب‌ردیت را حذف کنید \\(حداکثر {}\\)."
+GRP_REDDIT_SUBREDDIT_NOT_FOUND = "r/{} را در ردیت پیدا نکردم."
+GRP_REDDIT_SUBREDDIT_PRIVATE = "r/{} خصوصی یا مسدود است و نمی‌توانم از آن استفاده کنم."
+GRP_REDDIT_SUBREDDIT_NSFW = "r/{} یک ساب‌ردیت بزرگسال \\(NSFW\\) است و نمی‌توانم از آن استفاده کنم."
+GRP_REDDIT_SUBREDDIT_UNAVAILABLE = "الان به ردیت دسترسی ندارم. چند دقیقه دیگر دوباره تلاش کنید."
+
+# لینک‌ها
+GRP_TXT_REDDIT_LINKS = (
+    "*لینک‌ها*\n\nمی‌توانم پست ردیتِ لینکی که کسی در این چت می‌فرستد را آپلود کنم."
+    "\n\nچه کسی می‌تواند لینک بفرستد: فقط ادمین‌ها، یا همه"
+    "\nکدام ساب‌ردیت‌ها: فقط فعال‌ها، یا همه"
+)
+GRP_KEY_REDDIT_LINKS_SWITCH = "آپلود پست از لینک‌ها"
+GRP_KEY_REDDIT_LINKS_ADMINS = "فقط ادمین‌ها"
+GRP_KEY_REDDIT_LINKS_EVERYONE = "همه"
+GRP_KEY_REDDIT_LINKS_ENABLED_SUBREDDITS = "ساب‌ردیت‌های فعال"
+GRP_KEY_REDDIT_LINKS_ALL_SUBREDDITS = "همه ساب‌ردیت‌ها"
+GRP_KEY_REDDIT_LINKS_DELETE = "حذف لینک پس از ارسال پست"
+GRP_REDDIT_LINKS_ADMINS = "فقط ادمین‌ها"
+GRP_REDDIT_LINKS_EVERYONE = "همه"
+GRP_REDDIT_LINKS_ENABLED_SUBREDDITS = "ساب‌ردیت‌های فعال"
+GRP_REDDIT_LINKS_ALL_SUBREDDITS = "همه ساب‌ردیت‌ها"
+GRP_REDDIT_LINKS_DELETE = "حذف لینک"
+# Popups (a popup is limited to 200 characters)
+GRP_REDDIT_LINKS_DELETE_NOT_ADMIN = (
+    f"{Emoji.DELETE} این گزینه روشن شد، اما من در اینجا ادمین نیستم و نمی‌توانم لینک‌های افراد را"
+    " حذف کنم.\n\nبرای کار کردن آن مرا ادمین کنید و دسترسی «حذف پیام‌ها» را بدهید."
+)
+GRP_REDDIT_LINKS_DELETE_NOT_GRANTED = (
+    f"{Emoji.DELETE} این گزینه روشن شد، اما دسترسی «حذف پیام‌ها» را ندارم و نمی‌توانم لینک‌های"
+    " افراد را حذف کنم.\n\nبرای کار کردن آن این دسترسی را به من بدهید."
+)
+
+# فاصله زمانی
+GRP_TXT_REDDIT_FREQUENCY = (
+    "*فاصله زمانی*\n\nهر چند وقت یک پست ردیت بفرستم. هر پست از ساب‌ردیت فعال بعدیِ فهرست است."
+    "\n\nهر: *{}*{}"
+)
+GRP_TXT_REDDIT_LOCKED = (
+    f"\n\n{Emoji.WARNING} *پست فوری* روشن است، پس این تنظیم خاموش است. برای استفاده از آن، پست"
+    " فوری را خاموش کنید."
+)
+GRP_TXT_REDDIT_NEXT_POST = "\nپست بعدی: *{}*"
+# Popup
+GRP_REDDIT_LOCKED = (
+    f"{Emoji.WARNING} تا وقتی «پست فوری» روشن است، این تنظیم خاموش است.\n\nبرای استفاده از آن،"
+    " پست فوری را خاموش کنید."
+)
+
+# منطقه زمانی
+GRP_TXT_REDDIT_TIMEZONE = (
+    "*منطقه زمانی*\n\nزمان فعلی: *{}*\nمنطقه زمانی: *{}* \\({}\\)\n\nپست‌ها در ابتدای هر ساعت به"
+    " وقت این منطقه زمانی ارسال می‌شوند.{}"
+)
+GRP_KEY_REDDIT_TIMEZONE_CHANGE = Emoji.CHANGE + " تغییر منطقه زمانی"
+GRP_KEY_REDDIT_TIMEZONE_DEFAULT = Emoji.RESET + " پیش‌فرض ({})"
+GRP_TXT_REDDIT_TIMEZONE_PROMPT = (
+    "*منطقه زمانی*\n\nروی این پیام ریپلای کنید و نام یک موقعیت \\(شهر، منطقه، ایالت یا کشور\\)"
+    " را بفرستید."
+)
+GRP_REDDIT_TIMEZONE_INVALID = (
+    "این موقعیت را پیدا نکردم. نام موقعیت صحیح \\(شهر، منطقه، ایالت یا کشور\\) را بفرستید."
+)
+GRP_REDDIT_TIMEZONE_UNAVAILABLE = (
+    "الان نمی‌توانم موقعیت‌ها را جستجو کنم. چند دقیقه دیگر دوباره تلاش کنید."
+)
+
+# حذف خودکار و ظرفیت
+GRP_TXT_REDDIT_AUTO_DELETE = (
+    "*حذف خودکار*\n\nپست‌های ردیتی که فرستاده‌ام را پس از چه مدتی حذف کنم؟\n\nتنظیم فعلی: *{}*"
+)
+GRP_TXT_REDDIT_CAPACITY = (
+    "*ظرفیت*\n\nچند تا از آخرین پست‌های ردیت من نگه داشته شود؟ پست‌های قدیمی‌تر حذف می‌شوند."
+    "\n\nتنظیم فعلی: *{}*"
+)

@@ -1,7 +1,6 @@
 import logging
 from datetime import datetime
 
-import asyncprawcore.exceptions
 from apscheduler.triggers.cron import CronTrigger
 from src.tg_compat.ext import ContextTypes, Application, Job
 
@@ -22,7 +21,7 @@ from src.service.prediction_service import (
     close_scheduled_predictions,
     send_prediction_status_change_message_or_refresh_dispatch,
 )
-from src.service.reddit_service import manage as send_reddit_post
+from src.service.reddit_service import manage as manage_reddit_posts
 from src.service.user_service import sync_admin_users
 from src.utils.download_utils import cleanup_temp_dir
 
@@ -97,17 +96,9 @@ async def run(context: ContextTypes.DEFAULT_TYPE) -> None:
         logging.info(f"Running timer {job.name}")
 
     match timer:
-        case Timer.REDDIT_POST_ONE_PIECE | Timer.REDDIT_POST_MEME_PIECE:
-            try:
-                await send_reddit_post(context, timer.info)
-            except asyncprawcore.exceptions.AsyncPrawcoreException as e:
-                # Reddit's own API/servers had a problem (a transient 5xx,
-                # rate limiting, a connection issue, etc.) - not a bug in
-                # this codebase to fix, and not worth reporting as an
-                # "unhandled exception" every time Reddit's API has a
-                # momentary hiccup. The next scheduled run of this timer
-                # tries again naturally.
-                logging.warning(f"Reddit API error running {job.name}: {e}")
+        case Timer.REDDIT_GROUP_POSTS:
+            # (it starts the work in the background, and the problems of reddit are its own to handle)
+            await manage_reddit_posts(context)
         case Timer.TEMP_DIR_CLEANUP:
             cleanup_temp_dir()
         case Timer.TIMER_SEND_LEADERBOARD:

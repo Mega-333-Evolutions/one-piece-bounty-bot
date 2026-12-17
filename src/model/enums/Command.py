@@ -489,6 +489,29 @@ GRP_SETTINGS_FEATURES = Command(
 )
 COMMANDS.append(GRP_SETTINGS)
 
+# The Reddit settings of a group chat: the main screen and the ones that open from it. Only an admin
+# of the chat can use them (as the buttons of /settings, which are also limited to the admin who
+# opened it)
+for _reddit_settings_screen in (
+    Screen.GRP_SETTINGS_REDDIT,
+    Screen.GRP_SETTINGS_REDDIT_SUBREDDITS,
+    Screen.GRP_SETTINGS_REDDIT_LINKS,
+    Screen.GRP_SETTINGS_REDDIT_FREQUENCY,
+    Screen.GRP_SETTINGS_REDDIT_TIMEZONE,
+    Screen.GRP_SETTINGS_REDDIT_AUTO_DELETE,
+    Screen.GRP_SETTINGS_REDDIT_CAPACITY,
+):
+    COMMANDS.append(
+        Command(
+            CommandName.EMPTY,
+            _reddit_settings_screen,
+            allow_while_arrested=True,
+            only_by_chat_admin=True,
+            answer_callback=True,
+            send_message_if_error=False,
+        )
+    )
+
 GRP_DAILY_REWARD = Command(
     CommandName.DAILY_REWARD,
     Screen.GRP_DAILY_REWARD,

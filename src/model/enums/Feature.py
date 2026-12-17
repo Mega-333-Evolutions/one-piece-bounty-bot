@@ -19,6 +19,9 @@ class Feature(IntEnum):
     BOUNTY_LOAN = 14
     PLUNDER = 15
     DAILY_REWARD = 16
+    # Not a feature of the chat anymore: the Reddit posts have their own settings (see
+    # GroupChatReddit). It stays here for the chats that changed it before (their record is what the
+    # reddit posts of the main group start from) and for the buttons of old messages
     REDDIT_POST = 17
 
     def get_description(self) -> str:
@@ -53,7 +56,6 @@ class Feature(IntEnum):
             Feature.BOUNTY_LOAN,
             Feature.PLUNDER,
             Feature.DAILY_REWARD,
-            Feature.REDDIT_POST,
         ]
 
     @staticmethod
@@ -63,7 +65,7 @@ class Feature(IntEnum):
 
         :return: All the features that are restricted
         """
-        return [Feature.MESSAGE_FILTER, Feature.REDDIT_POST]
+        return [Feature.MESSAGE_FILTER]
 
     @staticmethod
     def get_non_restricted() -> list["Feature"]:

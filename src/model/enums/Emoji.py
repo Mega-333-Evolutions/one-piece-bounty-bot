@@ -74,6 +74,7 @@ class Emoji(StrEnum):
     HELP = "❓"
     BINOCULARS = "🔭"
     CHOOSE = "🔍"
+    EDIT = "✏"
 
     # Game
     WINNER = "🏆"

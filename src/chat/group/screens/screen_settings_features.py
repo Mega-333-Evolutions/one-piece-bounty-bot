@@ -49,7 +49,13 @@ async def manage(
     :return: None
     """
 
-    if inbound_keyboard is not None and FeaturesReservedKeys.FEATURE in inbound_keyboard.info:
+    # The reddit posts are not a feature anymore (they have their own settings): the button of one
+    # in an old message changes nothing
+    if (
+        inbound_keyboard is not None
+        and FeaturesReservedKeys.FEATURE in inbound_keyboard.info
+        and inbound_keyboard.info[FeaturesReservedKeys.FEATURE] != Feature.REDDIT_POST
+    ):
         feature: Feature = Feature(inbound_keyboard.info[FeaturesReservedKeys.FEATURE])
 
         # Pin toggle
@@ -178,11 +184,6 @@ def get_features_keyboard(group_chat: GroupChat) -> list[list[Keyboard]]:
         features: list[Feature] = Feature.get_all()
     else:
         features: list[Feature] = Feature.get_non_restricted()
-
-    # The reddit posts are sent to the general chat of the main group, so the switch of the topics
-    # of it would change nothing
-    if group_chat.tg_topic_id is not None and Feature.REDDIT_POST in features:
-        features.remove(Feature.REDDIT_POST)
 
     # Order alphabetically
     features.sort(key=lambda x: x.get_description())

@@ -45,25 +45,14 @@ TEMP_DIR_CLEANUP = Timer(
 )
 TIMERS.append(TEMP_DIR_CLEANUP)
 
-REDDIT_POST_ONE_PIECE = Timer(
-    "reddit_post_one_piece",
-    Env.CRON_REDDIT_POST_ONE_PIECE.get(),
-    Env.ENABLE_TIMER_REDDIT_POST_ONE_PIECE.get_bool() and Env.ENABLE_REDDIT_POSTS.get_bool(),
-    Env.SHOULD_LOG_TIMER_REDDIT_POST_ONE_PIECE.get_bool(),
-    Env.SHOULD_RUN_ON_STARTUP_REDDIT_POST_ONE_PIECE.get_bool(),
-    info=Env.REDDIT_ONE_PIECE_SUBREDDIT.get(),
+REDDIT_GROUP_POSTS = Timer(
+    "reddit_group_posts",
+    Env.CRON_REDDIT_GROUP_POSTS.get(),
+    Env.ENABLE_TIMER_REDDIT_GROUP_POSTS.get_bool() and Env.ENABLE_REDDIT_POSTS.get_bool(),
+    Env.SHOULD_LOG_TIMER_REDDIT_GROUP_POSTS.get_bool(),
+    Env.SHOULD_RUN_ON_STARTUP_REDDIT_GROUP_POSTS.get_bool(),
 )
-TIMERS.append(REDDIT_POST_ONE_PIECE)
-
-REDDIT_POST_MEME_PIECE = Timer(
-    "reddit_post_meme_piece",
-    Env.CRON_REDDIT_POST_MEME_PIECE.get(),
-    Env.ENABLE_TIMER_REDDIT_POST_MEME_PIECE.get_bool() and Env.ENABLE_REDDIT_POSTS.get_bool(),
-    Env.SHOULD_LOG_TIMER_REDDIT_POST_MEME_PIECE.get_bool(),
-    Env.SHOULD_RUN_ON_STARTUP_REDDIT_POST_MEME_PIECE.get_bool(),
-    info=Env.REDDIT_MEME_PIECE_SUBREDDIT.get(),
-)
-TIMERS.append(REDDIT_POST_MEME_PIECE)
+TIMERS.append(REDDIT_GROUP_POSTS)
 
 TIMER_SEND_LEADERBOARD = Timer(
     "timer_send_leaderboard",

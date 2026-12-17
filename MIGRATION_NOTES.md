@@ -4848,6 +4848,161 @@ Everything runs with the code of the project and a real ffmpeg; only Telegram an
 - **Whether the mp4 of Reddit for this post has a sound track** (I can't download it from here). The code takes the track out if there is one, and says so in the log, so the next log tells.
 - If it still says "Video" after this, **the cause is not this one only**, and the `WARNING` and the line of the fit say what the file and Telegram's answer were.
 
+## Round 17 (Dec 13 to Dec 17): Reddit in the /settings of every group: its own screens, up to 5 subreddits, posts at the whole hours of a time zone, instant posts, the posts of links with rules, and the deletion of the posts of the bot
+
+This round is pushed straight to `main` of the repository, as one commit on top of `4e37d46` (the GIF commit of Round 16), so it is not a zip. The files that it changes are in **Files**.
+
+What you asked (Dec 13, one message), in its order:
+
+1. A separate **Reddit** option in the `/settings` of a group, with a switch to turn Reddit on and off, and the old Reddit toggle taken out of **Features**.
+2. Up to **5 subreddits** that a group can set. The 5 that it starts with are r/OnePiece, r/MemePiece, r/OnePieceTheories, r/OnePiecePowerScaling and r/OnePieceSpoilers, with **One Piece and Meme Piece on** when Reddit is turned on.
+3. A switch to **upload the posts of the links that people send**, with the choice of **admins only or everyone**, the choice of the links of **the subreddits that are on only, or of all subreddits**, and a switch to **delete the link** after the bot uploaded its post.
+4. A **frequency**, 2 hours by default: a post of the 1st subreddit, 2 hours later one of the 2nd, and so on through the subreddits that are on, then the 1st again.
+5. A **time zone** (the code of the time zone of the private /settings is reused), IST by default; the posts are sent at the **whole hours** of it (00:00, 01:00, 02:00 ... minutes 00).
+6. **Instant posts**: a post is sent as soon as a new post is made on a subreddit that is on. While it is on, the frequency and the time zone are off; turning it off turns on again the ones that it turned off.
+7. **Auto delete** with 15m, 30m, 1h, 2h, 6h, 12h and 48h, off by default.
+8. **Delete the previous post** when a new one is sent: for the posts that the bot sends by itself, not for the ones of the links.
+9. A **capacity** of 2, 3, 4, 5, 10, 15 or 20: only that many of the latest posts of the bot are kept.
+10. A subreddit that has nothing to post at its turn is **skipped** (your example with 4 subreddits at 2:00 am): the next one is tried, and so on. The skipped one waits for its turn again, and the next time starts after the one that posted.
+11. **Persian** translations.
+12. **Colours**: on is green (`success`), off is red (`danger`), as in the other group settings.
+13. Every group gets it, not only the support group.
+
+**How I read two of the words.** "Post episodes in that timezone" is read as "post the Reddit posts": nothing else in the bot is posted at the hours of a group. "The support group" is read as the main group (`MAIN_GROUP_ID`), which is the only one that had Reddit before.
+
+### 1. The screens (`screen_settings_reddit.py`, `screen_settings.py`, `Screen.py`, `Command.py`, `Emoji.py`, `Feature.py`, `screen_settings_features.py`, `group_chat_manager.py`)
+
+- The `/settings` of every chat of a group (the group, and each topic of a group with topics, each has its own settings) has a **Reddit** button under **Features**. **The Reddit toggle is gone from Features**: `Feature.REDDIT_POST` is not in `Feature.get_all()` any more, and its button in an old `/settings` message changes nothing.
+  The value stays in the enum because the chats that changed it before are the starting point of the Reddit switch of the main group (see 6).
+- Only an admin of the chat can use the 7 new screens (`only_by_chat_admin=True`, as the buttons of `/settings` are limited to the admin who opened it). **Back** goes one screen back, and from the main Reddit screen to `/settings`.
+- **The main screen** says whether Reddit is on, the subreddits that are on, how often it posts (or "as soon as they are posted", or "none"), when the **next post** is (in the time zone of the group), and what the links do. Its buttons:
+
+  | Row | Buttons |
+  |---|---|
+  | 1 | **Reddit** (switch) |
+  | 2 | Subreddits (2/5) · Links |
+  | 3 | Frequency: 2 hours · Time zone |
+  | 4 | Instant posts (switch) · Delete previous (switch) |
+  | 5 | Auto delete: off · Capacity: off |
+
+- **Colours.** A switch is green when on and red when off. A button that opens a screen has the colour of what it sets (Links, Frequency, Time zone, Auto delete and Capacity: green if what they set is on, red if it is off). **Subreddits** has no colour: its list is not on or off, some of its subreddits are.
+  On the screens that pick one value from a list (frequency, auto delete, capacity) and the two-choice pairs of the links screen the picked one is green and the others have no colour, which is what the language and auto delete screens of `/settings` already do.
+- **Subreddits.** One switch for each subreddit (green/red), `➕ Add` (only while there are fewer than 5) and `✏ Edit`. In Edit mode each subreddit has `✏ r/name` (change it) and a red `🗑` (remove it), and there are `➕ Add`, `🔄 Default subreddits` (the 5 of your list, One Piece and Meme Piece on) and `✅ Done`.
+  **Add** and `✏ r/name` ask for the name in a **reply to the message of the bot** (`OnePiece`, `r/OnePiece` or the link of the subreddit all work). **Any admin of the chat** can answer, within 10 minutes, and the bot deletes the answer if it is allowed to. The bot asks Reddit about it first: a subreddit that doesn't exist, a private / banned / quarantined one and an **NSFW** one are refused with the reason, and so are one that is already in the list and a full list;
+  when Reddit can't answer right now the bot says so and adds nothing. After a refusal the same message asks again (the 10 minutes start over).
+- **Links.** `Upload posts from links` (switch) · `Admins only` / `Everyone` · `Enabled subreddits` / `All subreddits` · `Delete the link after posting` (switch). If the last is turned on and the bot can't delete messages there (it is not an admin, or has no "Delete messages" right) it is turned on anyway and a popup says what to give the bot.
+- **Frequency**: a switch, and 1, 2, 3, 4, 6, 8, 12 and 24 hours. **Time zone**: a switch, `🔄 Change time zone` (the location is asked for in a reply, as for the subreddits; **the code of the private time zone screen is used**, `get_timezone_from_location`) and `🔄 Default (Asia/Kolkata)`; the screen says the time there now, the zone and its UTC offset.
+  **Auto delete**: off, 15m, 30m, 1h, 2h, 6h, 12h, 48h. **Capacity**: off, 2, 3, 4, 5, 10, 15, 20.
+- While **Instant posts** is on the Frequency and Time zone screens say so, and a change there is refused with a popup (they are off, see 3).
+- The 7 screens are registered as commands, and `group_chat_manager.manage` looks at a message in this order: the reply of an admin to a question of the bot, then the links, then the commands.
+
+### 2. How a post is chosen on the schedule (`reddit_group_service.py`, `reddit_service.py`)
+
+- **When.** The frequency is one of the numbers of hours that divide the day (1, 2, 3, 4, 6, 8, 12, 24), so with the time zone on the posts are at the whole hours of it that the number goes into: every 2 hours is 00:00, 02:00, 04:00... in the time zone of the group (IST by default), and it is the same times every day, whenever Reddit was turned on.
+  **The first post is at the next of those times, not at once.** With the time zone off the posts are every N hours counted from the last post.
+- **Whose turn.** The chat remembers the subreddit that posted last. The next turn is the next subreddit that is **on** in the list order, starting after it and going round to the first again (3 on: 1, 2, 3, 1...).
+- **Skipping (your 2:00 am example).** At the time the bot takes the 10 hot posts of the subreddit whose turn it is and sends the first one that the chat does not have yet. If there is none, that subreddit is skipped and the next one is tried, and so on round the list. The one that posts becomes the last one, so the next time starts after it: the skipped subreddits wait for their turn again.
+  If **no** subreddit has a post, nothing is sent and the chat waits for its next time.
+- **What counts as a post that can be sent**: one that is not stickied, not for adults (NSFW), not taken down, and not one that the chat already got: the bot remembers the last 300 posts of each chat (the deleted ones too, so a hot post is not sent twice), and the ones that it gave up on. A post that the bot can't send (for example a YouTube video that can't be downloaded, see Round 16) is passed over and the next of the 10 is tried. How a post is made and sent is what the earlier rounds made it.
+- **When something fails.** If Reddit or Telegram fail (not "nothing to post") the chat is tried again after 5 minutes, 3 tries in all for each time (the first and two more), and then it waits for its next time. An error that nobody expected is reported to the error chat once for each time that a chat is due.
+- **One timer for everything.** `CRON_REDDIT_GROUP_POSTS` (default every minute) starts a run in the background that sends what is due, looks at the new posts of the chats with instant posts, and deletes the posts that have to be deleted. It does not contact Reddit when nothing is due. 2 chats are sent their post at the same time (a post can be a video that is downloaded and put together), the hot posts of a subreddit are asked for once for all the chats of a run, and a chat that fails does not stop the others.
+
+### 3. Instant posts (`reddit_group_service.set_instant_enabled`)
+
+- Turning **Instant posts** on turns the frequency and the time zone **off** (if they were on) and remembers which of them it turned off. Turning it off turns on again **only those**: if an admin had turned the time zone off himself before, it stays off.
+- With it on, a new post of a subreddit that is on is sent when it is at least about 90 seconds old (so that its video is ready and the moderators had time to take down what does not belong) and no older than 60 minutes, at most 3 posts for a chat each time that the bot looks (every minute), and **only the posts that were made after instant posts were turned on** (the posts that were already there are not sent). NSFW, stickied and removed posts are skipped, as are the ones that the chat already has.
+- The frequency and the time zone can't be changed while it is on (a popup says why). The main screen says "as soon as they are posted".
+
+### 4. The posts of links (`reddit_service.manage_message_links`, `reddit_group_service`)
+
+- It works in **every group chat that has Reddit on and `Upload posts from links` on** (it was only the main group before). Reddit off means no posts of links either.
+- **Admins only / Everyone** (default everyone); **Enabled subreddits / All subreddits** (default enabled subreddits: the link of a subreddit that is not on in the list is ignored without a word; with All subreddits a post of any subreddit is uploaded). A post for adults (NSFW) is still not uploaded and nothing is said, as in Round 16.
+- **Delete the link after posting** (default off): the bot deletes the **whole message** of the person, also the other words that were in it, after it sent the posts of **all** its Reddit links. If a link of the message is not sent (a post that was taken down, one for adults, one that couldn't be got), or the message has a link that the chat doesn't take (another subreddit, with Enabled subreddits), or it has **more than 3 links** (the bot looks at the first 3), **the message stays**.
+  The post is then **not a reply** to the message (it is going to be gone). Needs the right to delete messages: it is checked when the switch is turned on (see 1), and without it the message stays and nothing is said.
+- The rest is as in Round 16: the bot looks at the first 3 different links of a message; a YouTube video that can't be downloaded and a post that was taken down get their notice as a reply, and for any other link that does not lead to a post nothing is said. The posts are sent in the topic of the message, in the language of the group.
+- Not done: a message sent as the **anonymous admin** of the group is not handled. In a group that is not the main one the bot has to be an admin or have privacy mode off to see the plain messages that have the link.
+
+### 5. Deleting the posts of the bot (`reddit_group_service.select_posts_to_delete`, `reddit_service._delete_posts`)
+
+| Setting | What it does | Which posts |
+|---|---|---|
+| **Auto delete** (15m ... 48h, off by default) | a post is deleted that long after it was sent | **all** the posts of the bot in the chat, also the ones of links |
+| **Delete previous** (off by default) | only the latest of them is kept: when the bot sends a new post, the one before it is deleted | only the posts that the bot chose (schedule and instant posts; I read "sent with intervals" as "chosen by the bot"), **not the ones of links** |
+| **Capacity** (2 ... 20, off by default) | only the latest N posts are kept, the older ones are deleted | **all** the posts of the bot in the chat |
+
+- They all work together, and a post is deleted when **any** of them says so. A setting that is turned on later is applied to the posts that are already there (capacity 5 with 12 posts in the chat: the 7 older ones are deleted; at most 25 deletions for a chat in a run, the rest in the next run).
+- **The 48 hours of Telegram.** A bot can't delete a message that is older than 48 hours, so 48h is done at **47 h 50 min** (`MAX_AUTO_DELETE_MINUTES`), and a post that can't be deleted any more (too old, or the message is already gone) is given up on and not tried again.
+- The bot deletes its own messages, so none of these needs a right. The memory of a chat keeps the row of a deleted post, so it is not sent again.
+
+### 6. What a group starts with, and the main group (`reddit_group_service.get_settings`)
+
+- The settings of a chat are made the first time that they are needed, with: Reddit **off**, the 5 subreddits (One Piece and Meme Piece on), links on / everyone / enabled subreddits / do not delete, frequency 2 hours, time zone `Asia/Kolkata` on, instant off, auto delete, delete previous and capacity off.
+- **Reddit is off in every group except the general chat of the main group**, which had the posts before. Its switch starts as its old Reddit Post toggle was (on, unless its admins turned it off), the posts that the bot had sent to it (table `reddit_group_post`) are remembered so none of them is sent again, and its schedule starts at the next whole hour of IST.
+- **Changed behaviour of the main group.** Before it got **one post every hour** in total (the One Piece timer at the even hours and the Meme Piece one at the odd hours, and 2 other subreddits when they had nothing). **Now it gets one every 2 hours** (your default), from the subreddits that are on in its list, in their order. For one an hour: Reddit -> Frequency -> 1 hour.
+  Also gone: the random order of the fallback subreddits. The skipping of 2 above takes its place, and it goes through the list of the group.
+
+### 7. Settings of the project and the database
+
+- **New**: `CRON_REDDIT_GROUP_POSTS` (default `*/1 * * * *`), `ENABLE_TIMER_REDDIT_GROUP_POSTS` (True), `SHOULD_LOG_TIMER_REDDIT_GROUP_POSTS` (False: it would log every minute), `SHOULD_RUN_ON_STARTUP_REDDIT_GROUP_POSTS` (False). The timer is off when `ENABLE_REDDIT_POSTS` is False, as the old ones were.
+- **Removed** (they are not read any more; if they are set in your deployment nothing happens): `CRON_REDDIT_POST_ONE_PIECE` and `CRON_REDDIT_POST_MEME_PIECE` with their `ENABLE_TIMER_`, `SHOULD_LOG_TIMER_` and `SHOULD_RUN_ON_STARTUP_` flags, `REDDIT_ONE_PIECE_SUBREDDIT`, `REDDIT_MEME_PIECE_SUBREDDIT` and `REDDIT_FALLBACK_SUBREDDITS`. The subreddits are the ones of the group now.
+  The rest is as it was: `ENABLE_REDDIT_POSTS`, the Reddit keys, and all the settings of how a post looks.
+- **3 new tables**, made by the code at the start like the other models, nothing to run by hand: `group_chat_reddit` (one row for each chat: the switches, the frequency, the time zone, the time of the next post, what is deleted, and what the bot waits for in a reply), `group_chat_reddit_subreddit` (the 5 places of a chat) and `group_chat_reddit_post` (each post that a chat got or remembers: link, subreddit, message id, how it came, when, if it was deleted).
+  The old table `reddit_group_post` is not changed (it is only read once for the main group, see 6). A restart of the bot ends the posts that were being sent; the chats that are due are picked up by the next minute.
+
+### 8. A bug that I found in the time zone texts and fixed (`date_service.get_utc_offset`)
+
+- **Not caused by this round, it was in the repository.** `get_utc_offset` divided the offset in **seconds** and printed the remainder as if it was minutes: **India showed `+05:1800`** (and Nepal `+05:2700`), and a negative half-hour zone (Marquesas) showed the wrong hour (`-10:1800`). It showed up when I tested the time zone screen of the group, which has the same text.
+- It now says `+05:30`, `+05:45`, `-09:30`... (the minutes of the offset). The function is shared, so **the private time zone screen and the texts of the predictions** that show an offset are also right now for the zones that are not on a whole hour; the zones on a whole hour (`+01:00`, `-05:00`) say the same as before.
+
+### 9. Persian
+
+- 67 new phrases in `phrases_en.py` and the same 67 in `phrases_fa.py` (the names of the screens, buttons, the notices and the questions of the bot). The same placeholders, bold marks and line breaks in both; every phrase that the new code uses exists in both languages; each screen was rendered in both and checked as MarkdownV2 (every `( ) _ [ ] ~ > |` escaped, the `*` even, the popups with no markup and 200 characters or less).
+- **The Persian words are mine**, as the wording of the notices of Round 16 was: tell me the ones that you want and it is a change in `phrases_fa.py`.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/model/GroupChatReddit.py` (new) | the Reddit settings of a chat (table `group_chat_reddit`) |
+| `src/model/GroupChatRedditSubreddit.py` (new) | the 5 places of subreddits of a chat |
+| `src/model/GroupChatRedditPost.py` (new) | the posts that a chat got or remembers |
+| `src/model/enums/RedditPostSource.py` (new) | how a post got to a chat: schedule, instant, link, only remembered |
+| `src/service/reddit_group_service.py` (new) | the rules, with no Telegram or Reddit in them: the defaults, the turn order, the whole-hour times, the lock of the instant posts, what is due, what is deleted, what a subreddit name may be |
+| `src/chat/group/screens/screen_settings_reddit.py` (new) | the 7 screens, and the reading of the replies of the admins |
+| `src/service/reddit_service.py` | the timer is for the chats now (`manage`): the schedule, the instant posts, the deletion, the posts of links by the rules of the chat, `check_subreddit`; how a post is made and sent is what it was |
+| `src/service/timer_service.py`, `src/model/enums/Timer.py`, `resources/Environment.py` | one timer (`REDDIT_GROUP_POSTS`) instead of two; the settings of 7 |
+| `src/chat/group/group_chat_manager.py` | the reply of an admin, then the links of every chat, then the commands; the dispatch of the 7 screens |
+| `src/chat/group/screens/screen_settings.py`, `screen_settings_features.py` | the **Reddit** button; Reddit out of **Features** |
+| `src/model/enums/Screen.py`, `Command.py`, `Feature.py`, `Emoji.py` | the 7 screens `G30` to `G36` and their commands (admin only), `Feature.REDDIT_POST` out of the lists, the pencil `✏` |
+| `src/service/date_service.py` | `get_utc_offset` (see 8) |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | 67 phrases each |
+
+**Changed behaviour** (in short): the main group gets a post every 2 hours and not every hour (it can be set back to 1 hour); the order of the subreddits is the one of the group and the fallback list and the random order are gone; the links work in every group that has Reddit on; the settings of the project in 7 above; the offset text of the zones that are not on a whole hour.
+
+### Tested
+
+Everything runs with the code of the project; only Telegram, Reddit and the clock are fake, and the database is a throwaway one in memory (SQLite). **The tests are not in the repository.**
+
+- **The 34 suites of the earlier rounds were not run again.** They were in a work area that was replaced and they are not in the repository (last run on `4499ca3`: 34 suites, 4,138 checks, 0 failed). What I ran are the new suites below, and the two GIF suites of Round 16 (`test_r16_gif_kind`, 80 checks, and `test_r16_gif_upload`, 51 checks), which pass again.
+- **New suites: 1,955 checks, 0 failed** (+ 131 of the GIF suites = 2,086). On **Python 3.13 and on Python 3.11.18, the version of your `Dockerfile`**, with the packages of `requirements.txt` (Telethon 1.46.0 in the test environment, the one of the project is the one in the file).
+  - `test_reddit_group_service` (261) and `test_reddit_group_service_2` (72): the defaults and the main group (the old toggle, the old posts remembered), the subreddit rules (names, links, 5 at most, duplicates, rename, remove, defaults), the turn order, the whole-hour times (IST, New York with its summer time, a zone that is not on a whole hour, 24 hours, the time zone off), the lock and restore of the instant posts (also when the admin had turned one off himself), what is deleted (each of the three settings alone and together, the 48 hours, a chat with many posts) and what is due.
+  - `test_reddit_scheduler` (211): the timer with a fake Reddit and a fake Telegram: your example of 4 subreddits at 2:00 and 4:00 am, 3 subreddits going round, nothing to post anywhere, the filters, topics, language, a failure of Reddit or of Telegram and its retries (every 5 minutes, 3 tries in all), two chats at once and a chat that fails, a chat that becomes due while the run goes on, the instant posts (age, how many, only the new ones), and the three deletions with the 48 hour limit.
+  - `test_reddit_links` (128): Reddit off, links off, admins only / everyone, enabled / all subreddits, delete the link (and when it is not deleted, also with more than 3 links in the message), topics, replies in a group that has no topics, the limits of jobs, language.
+  - `test_reddit_screens` (1,268): the real keyboards, taken through the real code of the callbacks: `/settings` and Features without the toggle, every button of the 7 screens, the colours (on green, off red, the pick-one lists), Back never loops, the length of the callback data (the longest is 57, the limit is 64), the replies (the wrong person, the wrong message, too late, an NSFW / private / unknown subreddit, two admins at the same time), each chat has its own settings, the commands are admin only, the order of `manage`, and the phrases of 9 in both languages.
+  - `test_date_offset` (15): `get_utc_offset` against an independent computation for **all the ~600 time zones** of the system, and known ones (India, Nepal, Marquesas, Newfoundland, New York).
+- **Mutation tests** (I broke the code on purpose, one place at a time, in the way that would bring each problem back: the turn order, the retries, the whole-hour times, capacity / auto delete / delete previous, the lists of values, the lock of the instant posts, the filters of the links, the colours, the Back keys, the commands, the phrases, the offset): **118 changes, 117 caught**. Five were not caught the first time and each got a test (the reply thread id in a group with no topics, a schedule with the instant posts and the frequency both on, an unescaped parenthesis in a phrase, a chat that becomes due during a run, the deleting of chats that don't delete);
+  the one that is left changes nothing that can be seen (a second filter of the same posts in the database query, which the code does again in Python).
+- **A bug of my own that I found at the end and fixed**: with `Delete the link after posting` on, a message with more than 3 Reddit links got the posts of its first 3 and was then deleted whole, so the 4th link (never sent) was lost with it. Such a message stays now (`reddit_service`, `has_more_links`). `test_reddit_links` got 16 checks for it (what is sent for 3, 4 and 5 links, a link twice, wanted and unwanted links before and after the limit), and 4 more breaks of it are in the mutation count above.
+- Lint: black (24.4.2, line length 99, preview) wants no new place in the 14 files that existed (one place that I made in `phrases_fa.py` was written again) and nothing in the 6 new ones; pyflakes finds nothing new (what it says of the phrases files was there, and the new models use `from peewee import *` like the others); the 20 files compile in Python 3.11, 3.12 and 3.13.
+- Secret scan of the 20 files (file:line only): only `resources/Environment.py:123`, the address of the public gist of FastTelethon in a comment (the same false alarm as in the rounds before). Nothing new matched.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram, Reddit or YouTube** (the sandbox has no network to them). So **not verified**: how the 7 screens look in your app (the colours, the rows of two buttons); that Telegram takes every keyboard and message (the callback data is within the limit in my tests); what Reddit really gives for `new` and `hot` (`created_utc`, `over_18`, `stickied`, `removed_by_category`: my fakes are built like the posts that I know of, as in the rounds before); and the lookup of the place for the time zone (it is the code of the private screen, but here it is replaced).
+- **The database**: the tests use SQLite. The 3 tables are made like all the others of the project, but I have not run them on MySQL / TiDB / PostgreSQL.
+- Many chats at once: the timer was tested with a few chats and fakes, not with real load.
+- **How to try it**: in a group, `/settings` -> Reddit -> turn Reddit on: the screen says the time of the **next post**. Send the link of a post of r/OnePiece and the bot answers with the post. If something is wrong the log of the bot has the lines `Error sending the reddit post of chat ...` or `Telegram failed to take the reddit post of chat ...`: send me them.
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order

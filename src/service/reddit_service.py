@@ -1,12 +1,22 @@
 """
-The reddit posts that the bot sends to the main group, one at every time of the timers of
-Timer.REDDIT_POST_ONE_PIECE and Timer.REDDIT_POST_MEME_PIECE (see the Reddit Post setting in the
-features of the main group, which turns them on and off).
+The reddit posts that the bot sends to the groups that turned them on (Reddit, in the /settings of
+a group: reddit_group_service.py keeps what each chat has set and works out what is next, without
+talking to reddit or to Telegram, and this module is what talks to them).
 
-The post that is sent is the first one of the hot posts of a subreddit that wasn't sent before. The
-subreddit of the timer is the first to be looked at, then the other of the two main ones, and when
-none of them has a post that is new, r/OnePiecePowerScaling and r/onepiecetheories (in a random
-order, REDDIT_FALLBACK_SUBREDDITS), so that there is a post at the time of the timer.
+Timer.REDDIT_GROUP_POSTS calls manage every minute, which starts two pieces of work in the
+background (a post can take minutes: it may be a video that is downloaded and put together), each
+one only when the one of the minute before is over:
+
+- The posts (_run_posts). The chats that have the posts at a time (a frequency of 1 to 24 hours,
+  at the whole hours of the time zone of the chat) get one when it is due. The chat takes the
+  subreddits that it has enabled one after the other, one for each post, and the post is the first
+  one of the hot posts of the subreddit whose turn it is that wasn't sent to that chat before. A
+  subreddit that has none is skipped (it waits for its turn to come again) and the next one is looked
+  at, until there is a post: the next turn is the one after the subreddit that the post was of. If none
+  has a post, nothing is sent until the next time. The chats that have the instant posts on get the
+  new posts of their subreddits instead, as soon as they are made (_send_instant_posts).
+- The deleting (_run_deleting): the posts of the bot that the chat says are to go (the auto delete
+  time, the capacity, and the previous post when the next one is sent), see _delete_posts.
 
 A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the flair
 of the post as a small button (REDDIT_POST_FLAIR_STYLES), the media (a slideshow when there is more
@@ -18,8 +28,8 @@ button with the link of the post, in the center, whose colour is not the same in
 (REDDIT_POST_BUTTON_STYLES: primary, danger and success, the colours of a button of a row; the flair
 button has one of default, primary, danger and success at random, and the default one, which is
 the light blue of a small button inside a text, is not one of the colours of the link button: it
-can't be centred). The post of a timer is read again from its own page before it is sent, because
-the list of hot posts has not always all that a post has (its pictures, its spoiler flag). It goes through
+can't be centred). The post that the bot chooses is read again from its own page before it is sent,
+because the list of posts has not always all that a post has (its pictures, its spoiler flag). It goes through
 Telethon (MTProto) like every other message of the bot, with context.bot.send_rich_message, and
 with all of its media uploaded from files: the pictures and the GIFs are downloaded here (always the
 best quality that the post has, and a picture is made smaller only if Telegram would not take it; every
@@ -37,16 +47,18 @@ them) the post is sent as the bot has always sent them, with one media and a cap
 logged as an error, to know that it happened: a post is not lost for that. The one that can't be
 sent because Telegram could not be reached is not remembered, so that it is sent in a next run.
 
-The same setting turns on the posts that people ask for: when someone sends the link of a post of
-one of the four subreddits in the main group, the bot gets that post from reddit and sends it, as a
-reply to the message with the link, the same way (see manage_message_links).
+The same setting turns on the posts that people ask for: in a chat that has them on, when someone
+(an admin, or anyone, as the chat says) sends the link of a post of one of the subreddits that the
+chat has enabled (or of any subreddit, as the chat says), the bot gets that post from reddit and sends
+it the same way, as a reply to the message with the link, and deletes the message with the link
+afterwards if the chat says so (see manage_message_links).
 
 A post that has a video of YouTube is not sent when the bot is not set up to download from YouTube
 (none of YTDLP_COOKIES_FILE, YTDLP_COOKIES and YTDLP_PROXY has a value: YouTube does not give its
-videos to the address of a hosting company, so the post would only go with its link): a timer goes on
+videos to the address of a hosting company, so the post would only go with its link): the chat goes on
 to the next post, and whoever sent the link of such a post is told that the bot can't upload it. The
 same person is told when the post of the link was taken down (deleted by its author, or removed by
-the moderators of its subreddit or by reddit), which no timer sends either.
+the moderators of its subreddit or by reddit), which is not sent to a chat either.
 """
 
 import asyncio
@@ -54,8 +66,9 @@ import functools
 import logging
 import os
 import random
-import re
 import time
+import traceback
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
 import asyncpraw
@@ -63,7 +76,7 @@ import asyncprawcore.exceptions as reddit_errors
 from asyncpraw.exceptions import AsyncPRAWException, InvalidURL
 from asyncpraw.models import Subreddit
 from asyncprawcore.exceptions import AsyncPrawcoreException
-from peewee import IntegrityError, fn
+from peewee import fn
 from src.tg_compat import Update
 from src.tg_compat.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from src.tg_compat.ext import ContextTypes
@@ -72,11 +85,16 @@ from src.tg_compat.rich import RichMessageFile, get_attach_reference
 import constants as c
 import resources.Environment as Env
 from resources import phrases
-from src.model.RedditGroupPost import RedditGroupPost
-from src.model.enums.Feature import Feature
+from src.model.GroupChat import GroupChat
+from src.model.GroupChatReddit import GroupChatReddit
+from src.model.GroupChatRedditPost import GroupChatRedditPost
+from src.model.User import User
+from src.model.enums.Language import Language
+from src.model.enums.RedditPostSource import RedditPostSource
 from src.model.enums.SavedMedia import SavedMedia
 from src.model.enums.SavedMediaType import SavedMediaType
-from src.service.group_service import main_group_feature_is_enabled
+from src.service import reddit_group_service
+from src.service.language_service import using_language
 from src.service.message_service import (
     escape_valid_markdown_chars,
     full_media_send,
@@ -99,6 +117,7 @@ from src.utils.reddit_media_utils import (
 )
 from src.utils.reddit_post_utils import (
     ANIMATION,
+    MAX_LINKS_PER_MESSAGE,
     PHOTO,
     POST_DELETED,
     POST_REMOVED_BY_MODERATORS,
@@ -145,9 +164,31 @@ DEFAULT_STYLE = "default"
 # How many of the hot posts of a subreddit are looked at
 HOT_POSTS_LIMIT = 10
 
-# How many of the posts that were sent are remembered, not to send them again while they are still
-# hot. More than the hot posts of the four subreddits together
+# How many of the new posts of a subreddit are looked at, for the chats that have the instant posts
+NEW_POSTS_LIMIT = 25
+
+# How many posts the counters that only live while the bot runs (the ones of the times that a post
+# failed) keep, before they are started again
 REMEMBERED_POSTS = 200
+
+# What a run of the posts asked reddit for (the hot or the new posts of a subreddit, or the error that
+# it answered with) is used again for the chats that are done after it in the same run, for this many
+# seconds, so that the chats that have the same subreddit don't each ask for it. The new posts are
+# looked at again sooner: they are the ones that are sent as soon as they are made
+HOT_LISTING_MAX_AGE_SECONDS = 10 * 60
+NEW_LISTING_MAX_AGE_SECONDS = 60
+LISTING_ERROR_MAX_AGE_SECONDS = 2 * 60
+
+# How many chats are sent their post at the same time (each can be a video that is downloaded and
+# put together)
+MAX_CHATS_AT_ONCE = 2
+
+# How long a run of the posts or of the deleting can last before it is given up on (it is stuck), so
+# that the next ones can start
+MAX_RUN_SECONDS = 2 * 60 * 60
+
+# How many posts are deleted from a chat in a run at most (Telegram limits how fast a bot can do it)
+MAX_DELETIONS_PER_CHAT = 25
 
 # What the description of a post is cut to if the setting of it is not a number: as long as a
 # message can have it (the rest of the message takes some, see reddit_post_utils.py)
@@ -157,9 +198,11 @@ DEFAULT_MAX_DESCRIPTION_LENGTH = MESSAGE_CHARACTER_LIMIT
 # downloaded and put together), and the ones that are asked for while all of them are busy wait
 # their turn. When there are this many of them (the ones that are being got and the ones that wait)
 # the links that are sent are not looked at until there are fewer: someone who sends links in a row
-# can't make the bot do more than that
+# can't make the bot do more than that. Each chat has a limit of its own too, so that one of them
+# does not take all the room
 MAX_LINK_JOBS_AT_ONCE = 2
-MAX_LINK_JOBS = 10
+MAX_LINK_JOBS = 20
+MAX_LINK_JOBS_PER_CHAT = 3
 
 
 class _TransientMediaError(Exception):
@@ -181,6 +224,15 @@ class _Destination:
     chat_id: int | str
     reply_to_message_id: int | None = None
     message_thread_id: int | None = None
+    # The chat of the group (the group, or one of its topics) that has the post, which remembers what
+    # was sent to it (None: nothing is remembered)
+    group_chat: GroupChat | None = None
+    # Who chose the post: the bot at the time of the chat, the bot as it was made, or someone's link
+    source: RedditPostSource = RedditPostSource.LINK
+    # The message that the user is answered at when the post can't be sent (the one with the link). It
+    # is the one that the post replies to, but for the chats that delete the message with the link:
+    # the post is not a reply to a message that is going away
+    answer_to_message_id: int | None = None
 
 
 @dataclass
@@ -212,125 +264,602 @@ class _MediaPlan:
         )
 
 
-async def manage(context: ContextTypes.DEFAULT_TYPE, subreddit_name: str) -> None:
+# The two kinds of lists of posts of a subreddit that are asked of reddit (see _RedditConnection)
+_HOT = "hot"
+_NEW = "new"
+
+
+class _RedditConnection:
     """
-    Send a reddit post to the main group
-    :param context: Context of callback
-    :param subreddit_name: Name of the subreddit of the timer
+    The connection to reddit of a run, and the lists of posts that it got. What a subreddit has is asked
+    for once and used again for the chats that have it enabled, instead of asking for it once for each
+    of them
     """
 
-    main_group_id = Env.MAIN_GROUP_ID.get()
-    if main_group_id is None:
-        logging.error("Main group ID is not set, can't send reddit post")
-        return
+    def __init__(self, connection: asyncpraw.Reddit):
+        self.connection = connection
+        # (hot or new, the name of the subreddit in lower case) -> (when it was got, the posts or the
+        # error that reddit answered with)
+        self._lists: dict[tuple[str, str], tuple[float, list | AsyncPrawcoreException]] = {}
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
-    # The reddit posts are turned off in the features of the main group
-    if not main_group_feature_is_enabled(Feature.REDDIT_POST):
-        return
+    async def get_hot_posts(self, subreddit_name: str) -> list:
+        """
+        Get the hot posts of a subreddit (the first HOT_POSTS_LIMIT)
+        :param subreddit_name: The name of the subreddit
+        :return: The posts (Submissions of asyncpraw), in the order that reddit has them
+        :raises AsyncPrawcoreException: If reddit can't give them (the subreddit is private, or is gone, or
+        reddit is down)
+        """
 
-    state = _RunState()
-    destination = _Destination(main_group_id)
-    first_reddit_error = None
+        return await self._get_posts(_HOT, subreddit_name)
 
-    # Create connection using async with to ensure the session closes properly and prevents memory leaks
-    async with asyncpraw.Reddit(
+    async def get_new_posts(self, subreddit_name: str) -> list:
+        """
+        Get the latest posts of a subreddit (the first NEW_POSTS_LIMIT)
+        :param subreddit_name: The name of the subreddit
+        :return: The posts (Submissions of asyncpraw), the newest first
+        :raises AsyncPrawcoreException: If reddit can't give them (the subreddit is private, or is gone, or
+        reddit is down)
+        """
+
+        return await self._get_posts(_NEW, subreddit_name)
+
+    async def _get_posts(self, kind: str, subreddit_name: str) -> list:
+        key = (kind, subreddit_name.lower())
+        max_age = HOT_LISTING_MAX_AGE_SECONDS if kind == _HOT else NEW_LISTING_MAX_AGE_SECONDS
+
+        # (the chats that are done at the same time wait for the one that asks, and then use its list)
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            cached = self._lists.get(key)
+            if cached is not None:
+                got_at, result = cached
+                is_error = isinstance(result, AsyncPrawcoreException)
+                age = time.monotonic() - got_at
+                if age < (LISTING_ERROR_MAX_AGE_SECONDS if is_error else max_age):
+                    if isinstance(result, AsyncPrawcoreException):
+                        raise result
+                    return result
+
+            try:
+                subreddit: Subreddit = await self.connection.subreddit(subreddit_name)
+                if kind == _HOT:
+                    listing = subreddit.hot(limit=HOT_POSTS_LIMIT)
+                else:
+                    listing = subreddit.new(limit=NEW_POSTS_LIMIT)
+
+                posts = [submission async for submission in listing]
+            except AsyncPrawcoreException as e:
+                self._lists[key] = (time.monotonic(), e)
+                raise
+
+            self._lists[key] = (time.monotonic(), posts)
+            return posts
+
+
+def _open_reddit() -> asyncpraw.Reddit:
+    """
+    Open a connection to reddit, which is closed by using it with async with, so that its session
+    doesn't stay open and leak memory
+    :return: The connection
+    :raises AsyncPRAWException: If the keys of reddit are not set
+    """
+
+    return asyncpraw.Reddit(
         client_id=Env.REDDIT_CLIENT_ID.get(),
         client_secret=Env.REDDIT_CLIENT_SECRET.get(),
         user_agent=Env.REDDIT_USER_AGENT.get(),
-    ) as connection:
-        for name in get_subreddit_names(subreddit_name):
-            try:
-                if await _send_post_of_subreddit(context, connection, name, destination, state):
-                    return
-            except AsyncPrawcoreException as e:
-                # A subreddit that reddit can't give (it is down, or the name is wrong) is no
-                # reason not to look at the others
-                logging.warning(f"Reddit API error getting the posts of r/{name}: {e}")
-                first_reddit_error = first_reddit_error or e
-
-            if state.should_stop:
-                return
-
-    # No post was sent because reddit failed (the timer logs it, as it did before)
-    if first_reddit_error is not None:
-        raise first_reddit_error
-
-    logging.debug("No new reddit post to send")
-
-
-def _get_subreddit_name(name: str) -> str:
-    """
-    Get the name of a subreddit as reddit knows it (the setting may say r/name, as people write it)
-    :param name: The name
-    :return: The name without the r/
-    """
-
-    return re.sub(r"^/?r/", "", name.strip(), flags=re.IGNORECASE)
-
-
-def _get_unique_names(names: list[str]) -> list[str]:
-    """
-    Get the names of subreddits as reddit knows them, without the ones that are empty or repeated
-    :param names: The names, as the settings say them
-    :return: The names, in the same order
-    """
-
-    unique_names: list[str] = []
-    for name in names:
-        name = _get_subreddit_name(name)
-        if name and name.lower() not in [existing.lower() for existing in unique_names]:
-            unique_names.append(name)
-
-    return unique_names
-
-
-def get_subreddit_names(timer_subreddit_name: str) -> list[str]:
-    """
-    Get the subreddits that a post is looked for in, in order: the one of the timer, the other main
-    one, and the subreddits of the settings that are used when there is no new post in those
-    :param timer_subreddit_name: The subreddit of the timer
-    :return: The names of the subreddits, without repeating any
-    """
-
-    fallback_names = _get_unique_names(Env.REDDIT_FALLBACK_SUBREDDITS.get_list())
-    random.shuffle(fallback_names)
-
-    return _get_unique_names(
-        [
-            timer_subreddit_name,
-            Env.REDDIT_ONE_PIECE_SUBREDDIT.get(),
-            Env.REDDIT_MEME_PIECE_SUBREDDIT.get(),
-            *fallback_names,
-        ]
     )
 
 
-def get_all_subreddit_names() -> list[str]:
+# What is being done in the background (see manage): a piece of work does not start while the one
+# of the minute before is still going
+_running: set[str] = set()
+
+# If it was said that the keys of reddit are not set (it is said once, not every minute)
+_reddit_keys_error_logged = False
+
+
+async def manage(context: ContextTypes.DEFAULT_TYPE) -> None:
     """
-    Get the subreddits that the bot uses: the two of its timers and the two that it uses when they
-    have no new post (r/onepiece, r/memepiece, r/OnePiecePowerScaling, r/onepiecetheories)
-    :return: The names of the subreddits
+    Do what the reddit settings of the chats say is due: send the posts of the chats that are due, and
+    delete the posts that are to be deleted. It is called every minute by its timer, and starts the work
+    in the background (a post can take minutes, and the timer would not be called again for as long),
+    unless the work that it started in the minute before is still going
+    :param context: Context of callback
     """
 
-    return _get_unique_names(
-        [
-            Env.REDDIT_ONE_PIECE_SUBREDDIT.get(),
-            Env.REDDIT_MEME_PIECE_SUBREDDIT.get(),
-            *Env.REDDIT_FALLBACK_SUBREDDITS.get_list(),
-        ]
+    _start_in_background(context, "reddit-group-posts", _run_posts)
+    _start_in_background(context, "reddit-group-deleting", _run_deleting)
+
+
+def _start_in_background(
+    context: ContextTypes.DEFAULT_TYPE,
+    name: str,
+    work: Callable[[ContextTypes.DEFAULT_TYPE], Awaitable[None]],
+) -> None:
+    """
+    Start a piece of work in the background, if the one of the minute before is over
+    :param context: Context of callback
+    :param name: The name of the work
+    :param work: What to do (a coroutine function that takes the context)
+    :return: None
+    """
+
+    if name in _running:
+        return
+
+    coroutine = _run_guarded(context, name, work)
+    _running.add(name)
+    try:
+        context.application.create_task(coroutine, name=name)
+    except Exception:
+        coroutine.close()
+        _running.discard(name)
+        raise
+
+
+async def _run_guarded(
+    context: ContextTypes.DEFAULT_TYPE,
+    name: str,
+    work: Callable[[ContextTypes.DEFAULT_TYPE], Awaitable[None]],
+) -> None:
+    """
+    Do a piece of work, and say that it is over when it is, however it ends. A piece of work that takes
+    more than MAX_RUN_SECONDS is given up on (it is stuck: the next ones couldn't start)
+    :param context: Context of callback
+    :param name: The name of the work
+    :param work: What to do (a coroutine function that takes the context)
+    :return: None
+    """
+
+    try:
+        await asyncio.wait_for(work(context), timeout=MAX_RUN_SECONDS)
+    finally:
+        _running.discard(name)
+
+
+def _log_reddit_keys_error(error: Exception) -> None:
+    """
+    Say that reddit can't be used (its keys are not set), once
+    :param error: The error
+    :return: None
+    """
+
+    global _reddit_keys_error_logged
+
+    if not _reddit_keys_error_logged:
+        _reddit_keys_error_logged = True
+        logging.error(f"Reddit can't be used, no reddit posts are sent to the groups: {error}")
+
+
+# -------------------------------------------------------------------------------------------------
+# The posts of the chats
+# -------------------------------------------------------------------------------------------------
+
+
+async def _run_posts(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Send the posts that are due: to the chats whose time has come, and the new posts to the chats that
+    have the instant posts on
+    :param context: Context of callback
+    :return: None
+    """
+
+    now = reddit_group_service.utc_now()
+
+    # The main group has its settings from the first run on (it had the posts before the chats had
+    # settings, see reddit_group_service.get_settings), and a chat that is due its posts on a schedule
+    # and has no time for the next one gets it
+    reddit_group_service.get_main_group_settings(now)
+    reddit_group_service.schedule_unscheduled(now)
+
+    due_settings = reddit_group_service.get_due_settings(now)
+    if not due_settings and not reddit_group_service.get_instant_settings():
+        return
+
+    try:
+        reddit_connection = _open_reddit()
+    except AsyncPRAWException as e:  # The keys of reddit are not set
+        _log_reddit_keys_error(e)
+        return
+
+    async with reddit_connection as connection:
+        reddit = _RedditConnection(connection)
+        await _send_due_posts(context, reddit, due_settings)
+        await _send_instant_posts(context, reddit)
+
+
+async def _send_due_posts(
+    context: ContextTypes.DEFAULT_TYPE,
+    reddit: _RedditConnection,
+    due_settings: list[GroupChatReddit],
+) -> None:
+    """
+    Send the post of each chat that is due, MAX_CHATS_AT_ONCE chats at a time. The chats that become due
+    while this goes on are done as well, so that a long post (a video) does not leave the chats that are
+    due waiting for the next run
+    :param context: Context of callback
+    :param reddit: The connection to reddit of the run
+    :param due_settings: The settings of the chats that are due
+    :return: None
+    """
+
+    done_ids: set[int] = set()
+    semaphore = asyncio.Semaphore(MAX_CHATS_AT_ONCE)
+
+    while due_settings:
+        results = await asyncio.gather(
+            *(
+                _send_chat_post(context, reddit, settings.id, semaphore)
+                for settings in due_settings
+            ),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                logging.error(
+                    f"Error sending the reddit post of a chat: {result}", exc_info=result
+                )
+
+        done_ids.update(settings.id for settings in due_settings)
+        due_settings = reddit_group_service.get_due_settings(
+            reddit_group_service.utc_now(), excluded_ids=done_ids
+        )
+
+
+async def _send_chat_post(
+    context: ContextTypes.DEFAULT_TYPE,
+    reddit: _RedditConnection,
+    settings_id: int,
+    semaphore: asyncio.Semaphore,
+) -> None:
+    """
+    Send the post that a chat is due, and set when the next one is due. An error of the chat is its own: it
+    is no reason for the other chats to not get theirs
+    :param context: Context of callback
+    :param reddit: The connection to reddit of the run
+    :param settings_id: The id of the settings of the chat
+    :param semaphore: What limits the chats that are done at the same time
+    :return: None
+    """
+
+    async with semaphore:
+        # What the chat has set may have changed while it waited for the chats before it
+        settings = reddit_group_service.get_settings_if_due(
+            settings_id, reddit_group_service.utc_now()
+        )
+        if settings is None:
+            return
+
+        slot: int | None = None
+        should_try_again = False
+        try:
+            with using_language(settings.group_chat.group.get_language()):
+                slot, should_try_again = await _send_scheduled_post(context, reddit, settings)
+        except TelegramError as e:  # Telegram does not take the messages of the bot in the chat
+            should_try_again = True
+            logging.warning(
+                f"Telegram failed to take the reddit post of chat {settings.group_chat_id}: {e}"
+            )
+        except Exception as e:
+            should_try_again = True
+            logging.error(
+                f"Error sending the reddit post of chat {settings.group_chat_id}: {e}",
+                exc_info=True,
+            )
+            if settings.failed_attempts == 0:  # (once for each time that a chat is due)
+                await _report_error(context, settings, e)
+
+        await _finish_scheduled_post(context, settings_id, slot, should_try_again)
+
+
+async def _report_error(
+    context: ContextTypes.DEFAULT_TYPE, settings: GroupChatReddit, error: Exception
+) -> None:
+    """
+    Tell the error chat about an error that the bot didn't expect while it sent the post of a chat
+    :param context: Context of callback
+    :param settings: The settings of the chat
+    :param error: The error
+    :return: None
+    """
+
+    try:
+        await context.bot.report_error(
+            f"Reddit post of chat {settings.group_chat_id}:\n\n"
+            + "".join(traceback.format_exception(error))
+        )
+    except Exception as e:
+        logging.error(f"Could not report an error of the reddit posts: {e}")
+
+
+async def _finish_scheduled_post(
+    context: ContextTypes.DEFAULT_TYPE,
+    settings_id: int,
+    slot: int | None,
+    should_try_again: bool,
+) -> None:
+    """
+    Set what comes after the post that a chat was due: which subreddit has the next turn, when the next
+    post is due, and delete the posts that the chat deletes
+    :param context: Context of callback
+    :param settings_id: The id of the settings of the chat
+    :param slot: The slot of the subreddit that the post was of, None if there was no post
+    :param should_try_again: True to try again in a few minutes
+    :return: None
+    """
+
+    if slot is not None:
+        (
+            GroupChatReddit.update(last_subreddit_slot=slot)
+            .where(GroupChatReddit.id == settings_id)
+            .execute()
+        )
+
+    # What the chat has set is read again: it may have been changed while the post was sent
+    settings = reddit_group_service.get_settings_by_id(settings_id)
+    if settings is None:
+        return
+
+    reddit_group_service.schedule_after_post(
+        settings, reddit_group_service.utc_now(), should_try_again and slot is None
     )
+    if slot is not None:
+        await _delete_posts_safely(context, settings)
 
 
-def is_subreddit_of_the_bot(subreddit_name: str) -> bool:
+async def _send_scheduled_post(
+    context: ContextTypes.DEFAULT_TYPE, reddit: _RedditConnection, settings: GroupChatReddit
+) -> tuple[int | None, bool]:
     """
-    Check if a subreddit is one of the four that the bot uses
-    :param subreddit_name: The name of the subreddit
-    :return: True if it is
+    Send the post that a chat is due: the first post that there is, looking at the subreddits that the
+    chat has enabled in turns, the first being the one after the subreddit of the last post. A subreddit
+    that has no post to send is skipped and the next one is looked at: the skipped one waits for its turn
+    to come again
+    :param context: Context of callback
+    :param reddit: The connection to reddit of the run
+    :param settings: The settings of the chat
+    :return: The slot of the subreddit that the post was of (None if no post was sent), and True if it is
+    worth trying again in a few minutes: nothing was sent, and it was because reddit or Telegram failed
+    :raises TelegramError: If Telegram does not take the messages of the bot in the chat
     """
 
-    return _get_subreddit_name(subreddit_name).lower() in [
-        name.lower() for name in get_all_subreddit_names()
-    ]
+    group_chat = settings.group_chat
+    subreddits = reddit_group_service.get_turn_order(
+        reddit_group_service.get_subreddits(settings), settings.last_subreddit_slot
+    )
+    if not subreddits:
+        return None, False
+
+    destination = _Destination(
+        chat_id=int(group_chat.group.tg_group_id),
+        message_thread_id=group_chat.tg_topic_id,
+        group_chat=group_chat,
+        source=RedditPostSource.INTERVAL,
+    )
+    state = _RunState()
+    remembered_links = reddit_group_service.get_remembered_links(group_chat)
+    reddit_failed = False
+
+    for subreddit in subreddits:
+        try:
+            if await _send_post_of_subreddit(
+                context, reddit, subreddit.name, destination, state, remembered_links
+            ):
+                logging.info(
+                    f"Reddit post of r/{subreddit.name} sent to chat {settings.group_chat_id}"
+                )
+                return subreddit.slot, False
+        except AsyncPrawcoreException as e:
+            # A subreddit that reddit can't give (it is down, or the name is wrong) is no reason not
+            # to look at the others
+            logging.warning(f"Reddit API error getting the posts of r/{subreddit.name}: {e}")
+            reddit_failed = reddit_failed or not isinstance(e, _LINK_ERRORS)
+
+        if state.should_stop:
+            break
+
+    return None, reddit_failed or state.failures > 0 or state.should_stop
+
+
+async def _send_instant_posts(
+    context: ContextTypes.DEFAULT_TYPE, reddit: _RedditConnection
+) -> None:
+    """
+    Send the new posts of the subreddits to the chats that have the instant posts on
+    :param context: Context of callback
+    :param reddit: The connection to reddit of the run
+    :return: None
+    """
+
+    for settings in reddit_group_service.get_instant_settings():
+        try:
+            with using_language(settings.group_chat.group.get_language()):
+                await _send_instant_posts_of_chat(context, reddit, settings)
+        except TelegramError as e:  # Telegram does not take the messages of the bot in the chat
+            logging.warning(
+                f"Telegram failed to take the new reddit posts of chat {settings.group_chat_id}: {e}"
+            )
+        except Exception as e:  # An error of a chat is no reason for the others to not get theirs
+            logging.error(
+                f"Error sending the new reddit posts to chat {settings.group_chat_id}: {e}",
+                exc_info=True,
+            )
+
+
+async def _send_instant_posts_of_chat(
+    context: ContextTypes.DEFAULT_TYPE, reddit: _RedditConnection, settings: GroupChatReddit
+) -> None:
+    """
+    Send the new posts of the subreddits that a chat has enabled to it: the ones that were made since it
+    turned the instant posts on, and have been there a minute or so (see
+    reddit_group_service.select_new_posts)
+    :param context: Context of callback
+    :param reddit: The connection to reddit of the run
+    :param settings: The settings of the chat
+    :return: None
+    :raises TelegramError: If Telegram does not take the messages of the bot in the chat
+    """
+
+    group_chat = settings.group_chat
+    now = reddit_group_service.utc_now()
+    remembered_links = reddit_group_service.get_remembered_links(group_chat)
+
+    submissions = {}
+    new_posts: list[reddit_group_service.NewPost] = []
+    for name in reddit_group_service.get_enabled_subreddit_names(settings):
+        try:
+            posts = await reddit.get_new_posts(name)
+        except AsyncPrawcoreException as e:
+            logging.warning(f"Reddit API error getting the new posts of r/{name}: {e}")
+            continue
+
+        for submission in posts:
+            created_utc = getattr(submission, "created_utc", None)
+            if created_utc is None or not _is_sent_by_the_bot(submission):
+                continue
+
+            short_link = submission.shortlink
+            submissions[short_link] = submission
+            new_posts.append(reddit_group_service.NewPost(short_link, name, float(created_utc)))
+
+    chosen = reddit_group_service.select_new_posts(
+        new_posts, settings.instant_since or now, now, remembered_links
+    )
+    if not chosen:
+        return
+
+    destination = _Destination(
+        chat_id=int(group_chat.group.tg_group_id),
+        message_thread_id=group_chat.tg_topic_id,
+        group_chat=group_chat,
+        source=RedditPostSource.INSTANT,
+    )
+    state = _RunState()
+    was_sent = False
+    for new_post in chosen:
+        submission = submissions[new_post.short_link]
+        if await _send_submission(context, destination, submission, state, reddit.connection):
+            was_sent = True
+            logging.info(
+                f"New reddit post of r/{new_post.subreddit_name} sent to chat {settings.group_chat_id}"
+            )
+
+        if state.should_stop:
+            break
+
+    if was_sent:
+        await _delete_posts_safely(context, reddit_group_service.get_settings_by_id(settings.id))
+
+
+# -------------------------------------------------------------------------------------------------
+# Deleting the posts
+# -------------------------------------------------------------------------------------------------
+
+
+async def _run_deleting(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Delete the posts that the chats say are to be deleted: the ones that are older than their auto
+    delete time, the ones that are more than their capacity, and the ones before the last when they
+    delete the previous post
+    :param context: Context of callback
+    :return: None
+    """
+
+    for settings in reddit_group_service.get_settings_that_delete_posts():
+        await _delete_posts_safely(context, settings)
+
+
+async def _delete_posts_safely(
+    context: ContextTypes.DEFAULT_TYPE, settings: GroupChatReddit | None
+) -> None:
+    """
+    Delete the posts that a chat deletes (see _delete_posts), and log what goes wrong: it is no reason for
+    what comes after to not be done
+    :param context: Context of callback
+    :param settings: The settings of the chat (None: nothing to do)
+    :return: None
+    """
+
+    if settings is None:
+        return
+
+    try:
+        await _delete_posts(context, settings)
+    except Exception as e:
+        logging.error(
+            f"Error deleting the reddit posts of chat {settings.group_chat_id}: {e}", exc_info=True
+        )
+
+
+async def _delete_posts(context: ContextTypes.DEFAULT_TYPE, settings: GroupChatReddit) -> int:
+    """
+    Delete the posts of a chat that its settings say are to be deleted, MAX_DELETIONS_PER_CHAT at most.
+    The ones that Telegram does not let the bot delete (the bot can't delete in the chat any more) are
+    given up on, and the ones that fail because Telegram or the network are failing are tried again in
+    the next run
+    :param context: Context of callback
+    :param settings: The settings of the chat, with its chat and group
+    :return: How many posts were deleted
+    """
+
+    posts = reddit_group_service.get_posts_to_delete(settings)
+    if not posts:
+        return 0
+
+    chat_id = int(settings.group_chat.group.tg_group_id)
+    deleted = 0
+    for post in posts[:MAX_DELETIONS_PER_CHAT]:
+        try:
+            await context.bot.delete_message(chat_id, post.message_id)
+        except (RetryAfter, TimedOut, NetworkError) as e:
+            logging.warning(f"Telegram failed to delete a reddit post of chat {chat_id}: {e}")
+            break
+        except TelegramError as e:
+            # (a message of a bot that is more than 48 hours old, the bot has no more rights...)
+            logging.info(
+                f"Telegram does not let the bot delete a reddit post of chat {chat_id}: {e}"
+            )
+
+        reddit_group_service.mark_post_deleted(post)
+        deleted += 1
+
+    return deleted
+
+
+# -------------------------------------------------------------------------------------------------
+# Asking reddit about a subreddit
+# -------------------------------------------------------------------------------------------------
+
+
+async def check_subreddit(name: str) -> tuple[reddit_group_service.SubredditCheck, str | None]:
+    """
+    Ask reddit about a subreddit that an admin wants a chat to get the posts of (see
+    screen_settings_reddit.py): the posts of one that does not exist, that is private or that is for
+    adults are not sent
+    :param name: The name of the subreddit (as reddit_group_service.normalize_subreddit_name gives it)
+    :return: What reddit says about it (SubredditCheck), and its name as reddit writes it (None if there
+    is none)
+    """
+
+    checks = reddit_group_service.SubredditCheck
+
+    try:
+        async with _open_reddit() as connection:
+            subreddit = await connection.subreddit(name, fetch=True)
+            display_name = str(getattr(subreddit, "display_name", "") or name)
+            if getattr(subreddit, "over18", False):
+                return checks.NSFW, display_name
+
+            return checks.OK, display_name
+    except (reddit_errors.NotFound, reddit_errors.Redirect):
+        return checks.NOT_FOUND, None
+    except reddit_errors.Forbidden:
+        return checks.PRIVATE, None
+    except (AsyncPrawcoreException, AsyncPRAWException, OSError, asyncio.TimeoutError) as e:
+        logging.warning(f"Could not ask reddit about r/{name}: {e}")
+        return checks.UNAVAILABLE, None
 
 
 def _get_max_description_length() -> int:
@@ -406,7 +935,7 @@ def _get_button_style() -> str:
 
     styles = _get_button_styles()
     try:
-        number = RedditGroupPost.select(fn.MAX(RedditGroupPost.id)).scalar() or 0
+        number = GroupChatRedditPost.select(fn.MAX(GroupChatRedditPost.id)).scalar() or 0
     except Exception as e:
         logging.warning(f"Can't tell the posts that were sent, choosing a colour at random: {e}")
         number = random.randrange(len(styles))
@@ -455,49 +984,55 @@ def _should_stack_media(post: RedditPost, media_count: int) -> bool:
     return False
 
 
+def _is_sent_by_the_bot(submission) -> bool:
+    """
+    Check if a post of a list of posts is one that the bot sends by itself (the posts of the links are
+    not looked at this way): not stickied by the moderators, not for adults, and not taken down by a
+    moderator or by its user
+    :param submission: The post (a Submission of asyncpraw)
+    :return: True if it is
+    """
+
+    return not (
+        getattr(submission, "stickied", False)
+        or getattr(submission, "over_18", False)
+        or getattr(submission, "removed_by_category", None)
+    )
+
+
 async def _send_post_of_subreddit(
     context: ContextTypes.DEFAULT_TYPE,
-    connection: asyncpraw.Reddit,
+    reddit: _RedditConnection,
     subreddit_name: str,
     destination: _Destination,
     state: _RunState,
+    remembered_links: set[str],
 ) -> bool:
     """
-    Send the first post of the hot ones of a subreddit that wasn't sent
+    Send the first post of the hot ones of a subreddit that the chat doesn't remember
     :param context: Context of callback
-    :param connection: The connection to reddit
+    :param reddit: The connection to reddit of the run
     :param subreddit_name: The name of the subreddit
     :param destination: Where to send the post
     :param state: What happened in the run so far
+    :param remembered_links: The posts that the chat remembers: the ones that were sent to it, and
+    the ones that were given up on
     :return: True if a post was sent
+    :raises AsyncPrawcoreException: If reddit can't give the posts of the subreddit
     """
 
-    # Get first hot posts
-    subreddit: Subreddit = await connection.subreddit(subreddit_name)
-    async for submission in subreddit.hot(limit=HOT_POSTS_LIMIT):
-        # Post stickied - skip
-        if getattr(submission, "stickied", False):
+    for submission in await reddit.get_hot_posts(subreddit_name):
+        # Post stickied, for adults, or taken down - skip
+        if not _is_sent_by_the_bot(submission):
             continue
 
-        # Post nsfw - skip
-        if getattr(submission, "over_18", False):
-            continue
-
-        # Post that a moderator or the user took down - skip
-        if getattr(submission, "removed_by_category", None):
-            continue
-
-        # Post already sent - skip
-        if (
-            RedditGroupPost.select()
-            .where(RedditGroupPost.short_link == submission.shortlink)
-            .exists()
-        ):
+        # Post already sent to the chat - skip
+        if submission.shortlink in remembered_links:
             continue
 
         # (the post is read again from its own page before it is sent: what reddit puts in a list of
         # posts is not always all that the post has)
-        if await _send_submission(context, destination, submission, state, connection):
+        if await _send_submission(context, destination, submission, state, reddit.connection):
             return True
 
         if state.should_stop:
@@ -599,14 +1134,14 @@ async def _tell_user(
 ) -> None:
     """
     Answer to whoever asked for a post with a link, as a reply to the message with the link. Nothing is
-    said for a post that a timer chose: nobody asked for it
+    said for a post that the bot chose: nobody asked for it
     :param context: Context of callback
     :param destination: Where the post would have been sent
     :param text: What to say
     :return: None
     """
 
-    if destination.reply_to_message_id is None:
+    if destination.answer_to_message_id is None:
         return
 
     try:
@@ -614,7 +1149,8 @@ async def _tell_user(
             context,
             text,
             chat_id=destination.chat_id,
-            reply_to_message_id=destination.reply_to_message_id,
+            group_chat=destination.group_chat,
+            reply_to_message_id=destination.answer_to_message_id,
             ignore_exception=True,
         )
     except Exception as e:  # What can't be said is not a reason to not look at the other links
@@ -651,7 +1187,7 @@ async def _send_submission(
         post = extract_post(submission)
     except Exception as e:
         logging.error(f"Error reading reddit post {short_link}: {e}", exc_info=True)
-        _remember_post(short_link, None)
+        _remember_post(destination, short_link, None)
         return False
 
     if reload_with is not None:
@@ -675,7 +1211,7 @@ async def _send_submission(
         # rejecting the media url/type) gets retried on every single cron run for as
         # long as it stays in the subreddit's top hot posts, spamming the logs with
         # the same error indefinitely. Mark it as seen (no message_id) so it's skipped.
-        _remember_post(short_link, None)
+        _remember_post(destination, short_link, None, post.subreddit_name)
         return False
     except TimedOut as timed_out:
         # Telegram didn't answer in time. The request that sends the message is made twice with the
@@ -683,7 +1219,7 @@ async def _send_submission(
         # failing: the post is not lost for it, it is tried again in the next run (and is given up
         # on if it keeps happening, so that it is not what every run starts with)
         _count_failure(state, short_link, "Telegram", timed_out)
-        _count_timeout(short_link)
+        _count_timeout(destination, short_link, post.subreddit_name)
         return False
     except NetworkError as network_error:
         _count_failure(state, short_link, "Telegram", network_error)
@@ -702,12 +1238,12 @@ async def _send_submission(
         # Something of the post that the bot didn't expect. The post is skipped, so that it doesn't
         # stop all the ones after it for as long as it is among the hot ones
         logging.error(f"Error sending reddit post {short_link}: {e}", exc_info=True)
-        _remember_post(short_link, None)
+        _remember_post(destination, short_link, None, post.subreddit_name)
         return False
 
     _timeouts.pop(short_link, None)
     _media_failures.pop(short_link, None)
-    _remember_post(short_link, message_id)
+    _remember_post(destination, short_link, message_id, post.subreddit_name)
     return True
 
 
@@ -715,11 +1251,13 @@ async def _send_submission(
 _timeouts: dict[str, int] = {}
 
 
-def _count_timeout(short_link: str) -> None:
+def _count_timeout(destination: _Destination, short_link: str, subreddit_name: str) -> None:
     """
     Count a time that Telegram didn't answer while a post was sent, and give up on the post (it is
     remembered as seen) if it was MAX_TIMEOUTS_PER_POST
+    :param destination: Where the post was sent
     :param short_link: The link of the post
+    :param subreddit_name: The subreddit of the post
     :return: None
     """
 
@@ -733,43 +1271,36 @@ def _count_timeout(short_link: str) -> None:
             " giving up on it"
         )
         _timeouts.pop(short_link, None)
-        _remember_post(short_link, None)
+        _remember_post(destination, short_link, None, subreddit_name)
 
 
-def _remember_post(short_link: str, message_id: int | None) -> None:
+def _remember_post(
+    destination: _Destination,
+    short_link: str,
+    message_id: int | None,
+    subreddit_name: str | None = None,
+) -> None:
     """
-    Remember a post, to not send it again. Only the last posts are remembered
+    Remember a post that was sent to a chat (or that was given up on), to not send it to the chat again
+    and to be able to delete it. Only the last posts of the chat are remembered (see
+    reddit_group_service.remember_post)
+    :param destination: Where the post was sent
     :param short_link: The link of the post
-    :param message_id: The message of the group that has it, None if it was not sent
+    :param message_id: The message of the chat that has it, None if it was not sent
+    :param subreddit_name: The subreddit of the post, if it is known
     :return: None
     """
 
-    try:
-        reddit_group_post: RedditGroupPost = RedditGroupPost()
-        reddit_group_post.short_link = short_link
-        reddit_group_post.message_id = message_id
-        reddit_group_post.save()
-    except IntegrityError:
-        return  # Already remembered
-    except Exception as e:
-        logging.error(f"Error saving reddit post {short_link}: {e}")
+    if destination.group_chat is None:
         return
 
-    # If saved posts > REMEMBERED_POSTS, delete all but the last ones
-    try:
-        if RedditGroupPost.select().count() > REMEMBERED_POSTS:
-            last_n_posts = list(
-                RedditGroupPost.select()
-                .order_by(RedditGroupPost.id.desc())
-                .limit(REMEMBERED_POSTS)
-            )
-            (
-                RedditGroupPost.delete()
-                .where(RedditGroupPost.id.not_in([p.id for p in last_n_posts]))
-                .execute()
-            )
-    except Exception as e:
-        logging.error(f"Error deleting the old reddit posts: {e}")
+    reddit_group_service.remember_post(
+        destination.group_chat,
+        short_link,
+        message_id,
+        destination.source if message_id is not None else RedditPostSource.SEEN,
+        subreddit_name,
+    )
 
 
 # -------------------------------------------------------------------------------------------------
@@ -1468,6 +1999,7 @@ async def _send_legacy_message(
                 saved_media,
                 caption=caption,
                 chat_id=destination.chat_id,
+                group_chat=destination.group_chat,
                 reply_to_message_id=destination.reply_to_message_id,
             )
             return message.message_id
@@ -1480,6 +2012,7 @@ async def _send_legacy_message(
         context,
         caption,
         chat_id=destination.chat_id,
+        group_chat=destination.group_chat,
         reply_to_message_id=destination.reply_to_message_id,
     )
     return getattr(message, "message_id", None)
@@ -1490,11 +2023,13 @@ async def _send_legacy_message(
 # -------------------------------------------------------------------------------------------------
 
 # The posts that are being got or wait to be (the ones of the links in the messages that are being
-# done), so that a post that two people send is not got twice at the same time, and how many jobs
-# (one for each message with links) there are. The jobs that run at the same time are limited by a
-# semaphore, that is made when it is needed because it belongs to the loop that runs the bot
+# done), so that a post that two people send to a chat is not got twice at the same time, and how many
+# jobs (one for each message with links) there are, in all and in each chat. The jobs that run at the
+# same time are limited by a semaphore, that is made when it is needed because it belongs to the loop
+# that runs the bot
 _pending_links: set[str] = set()
 _jobs = 0
+_chat_jobs: dict[int, int] = {}
 _link_semaphore: asyncio.Semaphore | None = None
 _link_semaphore_loop: asyncio.AbstractEventLoop | None = None
 
@@ -1509,17 +2044,6 @@ _LINK_ERRORS = (
     reddit_errors.BadRequest,
     reddit_errors.UnavailableForLegalReasons,
 )
-
-
-def _is_link_of_the_bot(link: RedditPostLink) -> bool:
-    """
-    Check if a link is to a post of one of the subreddits of the bot, as far as the link says (the
-    ones that don't say it, like redd.it/<id>, are checked when the post is got)
-    :param link: The link
-    :return: True if it can be
-    """
-
-    return link.subreddit_name is None or is_subreddit_of_the_bot(link.subreddit_name)
 
 
 def _get_message_urls(message) -> list[str]:
@@ -1554,32 +2078,77 @@ def _get_link_semaphore() -> asyncio.Semaphore:
     return _link_semaphore
 
 
-def _release_links(links: list[RedditPostLink]) -> None:
+def _get_pending_key(group_chat_id: int, link: RedditPostLink) -> str:
+    """
+    Get what says that the post of a link is being got for a chat: the post that people of two chats send
+    is got for each of them
+    :param group_chat_id: The id of the chat
+    :param link: The link
+    :return: The key
+    """
+
+    return f"{group_chat_id}:{link.key}"
+
+
+def _is_link_of_the_chat(link: RedditPostLink, wanted_subreddits: set[str] | None) -> bool:
+    """
+    Check if a link is to a post of one of the subreddits that a chat wants the posts of, as far as the
+    link says (the ones that don't say it, like redd.it/<id>, are checked when the post is got)
+    :param link: The link
+    :param wanted_subreddits: The names of the subreddits (in lower case), None if the chat wants the
+    posts of any subreddit
+    :return: True if it can be
+    """
+
+    return (
+        wanted_subreddits is None
+        or link.subreddit_name is None
+        or link.subreddit_name.lower() in wanted_subreddits
+    )
+
+
+def _release_links(group_chat_id: int, keys: list[str]) -> None:
     """
     Say that a job is over: its posts can be asked for again, and there is room for another job
-    :param links: The links of the job
+    :param group_chat_id: The id of the chat of the job
+    :param keys: What said that the links of the job were being got
     :return: None
     """
 
     global _jobs
 
     _jobs = max(0, _jobs - 1)
-    _pending_links.difference_update(link.key for link in links)
+    if _chat_jobs.get(group_chat_id, 0) > 1:
+        _chat_jobs[group_chat_id] -= 1
+    else:
+        _chat_jobs.pop(group_chat_id, None)
+
+    _pending_links.difference_update(keys)
 
 
-def _start_link_job(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _start_link_job(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, user: User | None, group_chat: GroupChat
+) -> None:
     """
-    Start getting the posts that a message has the links of, if it has any that count
+    Start getting the posts that a message has the links of, if it has any that count in its chat
     :param update: The update
     :param context: Context of callback
+    :param user: The user that sent the message
+    :param group_chat: The chat that the message was sent in
     :return: None
     """
 
     global _jobs
 
     message = update.message
-    user = update.effective_user
-    if message is None or not message.text or user is None or user.is_bot:
+    telegram_user = update.effective_user
+    if (
+        message is None
+        or not message.text
+        or user is None
+        or telegram_user is None
+        or telegram_user.is_bot
+    ):
         return
 
     # A command is a message for the bot, whatever it says
@@ -1587,58 +2156,115 @@ def _start_link_job(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     # The links are looked for first, which is quick and is the only thing that most of the
-    # messages of the group need, and then the settings
+    # messages of the groups need, and then the settings
     if not Env.ENABLE_REDDIT_POSTS.get_bool():
         return
 
-    links = find_reddit_post_links(message.text, _get_message_urls(message), _is_link_of_the_bot)
-    if not links:
+    message_urls = _get_message_urls(message)
+    # (one more than the bot looks at is asked for, to know if the message has more links than that)
+    all_links = find_reddit_post_links(message.text, message_urls, limit=MAX_LINKS_PER_MESSAGE + 1)
+    if not all_links:
         return
 
-    if not main_group_feature_is_enabled(Feature.REDDIT_POST):
+    has_more_links = len(all_links) > MAX_LINKS_PER_MESSAGE
+    all_links = all_links[:MAX_LINKS_PER_MESSAGE]
+
+    settings = reddit_group_service.get_settings_or_none(group_chat)
+    if settings is None and reddit_group_service.is_main_general_chat(group_chat):
+        # The main group had the posts of links before the chats had settings
+        settings = reddit_group_service.get_settings(group_chat)
+
+    if settings is None or not settings.is_enabled or not settings.links_enabled:
+        return
+
+    # Only the links of the subreddits that the chat has enabled, if the chat says so
+    wanted_subreddits: set[str] | None = None
+    links = all_links
+    if settings.links_only_enabled_subreddits:
+        wanted_subreddits = {
+            name.lower() for name in reddit_group_service.get_enabled_subreddit_names(settings)
+        }
+        links = find_reddit_post_links(
+            message.text,
+            message_urls,
+            functools.partial(_is_link_of_the_chat, wanted_subreddits=wanted_subreddits),
+        )
+        if not links:
+            return
+
+    # Only the ones of the admins, if the chat says so
+    if settings.links_admins_only and not await user.is_chat_admin(update):
         return
 
     # The posts that are already being got are not asked for again
-    links = [link for link in links if link.key not in _pending_links]
+    keys = {link.key: _get_pending_key(group_chat.id, link) for link in links}
+    links = [link for link in links if keys[link.key] not in _pending_links]
     if not links:
         return
 
-    if _jobs >= MAX_LINK_JOBS:
+    if _jobs >= MAX_LINK_JOBS or _chat_jobs.get(group_chat.id, 0) >= MAX_LINK_JOBS_PER_CHAT:
         logging.debug("There are too many reddit posts to get, ignoring the links of a message")
         return
 
-    destination = _Destination(
-        chat_id=update.effective_chat.id,
-        reply_to_message_id=message.message_id,
-        # The topic of the group that the message is in, if it is one (the general topic has none)
-        message_thread_id=message.message_thread_id if message.is_topic_message else None,
+    # The message is deleted once the posts of its links are sent, if the chat says so. Not when it has
+    # a link that is not sent (one that the chat doesn't want, or one after the ones that the bot looks
+    # at): it has something that is not for the bot
+    delete_message = (
+        settings.links_delete_message and not has_more_links and len(links) == len(all_links)
     )
 
+    destination = _Destination(
+        chat_id=update.effective_chat.id,
+        # (a message that is going to be deleted is not what the post replies to)
+        reply_to_message_id=None if delete_message else message.message_id,
+        # The topic of the group that the message is in, if it is one (the general topic has none)
+        message_thread_id=message.message_thread_id if message.is_topic_message else None,
+        group_chat=group_chat,
+        source=RedditPostSource.LINK,
+        answer_to_message_id=message.message_id,
+    )
+
+    pending_keys = [keys[link.key] for link in links]
+    coroutine = _post_links(
+        context,
+        destination,
+        links,
+        wanted_subreddits,
+        pending_keys,
+        message.message_id if delete_message else None,
+        group_chat.group.get_language(),
+    )
     _jobs += 1
-    _pending_links.update(link.key for link in links)
+    _chat_jobs[group_chat.id] = _chat_jobs.get(group_chat.id, 0) + 1
+    _pending_links.update(pending_keys)
     try:
-        context.application.create_task(
-            _post_links(context, destination, links), name="reddit-link-post"
-        )
+        context.application.create_task(coroutine, name="reddit-link-post")
     except Exception:
-        _release_links(links)
+        coroutine.close()
+        _release_links(group_chat.id, pending_keys)
         raise
 
 
-async def manage_message_links(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def manage_message_links(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, user: User | None, group_chat: GroupChat
+) -> None:
     """
-    Send the posts of reddit that a message of the main group has the links of. It is called for
-    every message of the main group, and does something only if the Reddit Post setting of its
-    features is on and the message has the link of a post of one of the four subreddits of the bot:
-    the post is got from reddit and sent as a reply to the message. It is done in the background,
-    so that whatever the users send next is not held back by a video that is being downloaded
+    Send the posts of reddit that a message of a group has the links of. It is called for every message
+    of the groups, and does something only if the chat has the reddit posts on, and its posts of links
+    (see the Reddit setting in /settings), and the message has the link of a post of a subreddit that
+    the chat wants, and was sent by someone that the chat wants them from (an admin, or anyone): the post
+    is got from reddit and sent as a reply to the message, which is deleted afterwards if the chat says
+    so. It is done in the background, so that whatever the users send next is not held back by a video
+    that is being downloaded
     :param update: The update
     :param context: Context of callback
+    :param user: The user that sent the message
+    :param group_chat: The chat that the message was sent in
     :return: None
     """
 
     try:
-        _start_link_job(update, context)
+        await _start_link_job(update, context, user, group_chat)
     except Exception as e:  # This is never a reason for what the user sent to not be managed
         logging.error(
             f"Error looking for the links of reddit posts in a message: {e}", exc_info=True
@@ -1646,37 +2272,83 @@ async def manage_message_links(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def _post_links(
-    context: ContextTypes.DEFAULT_TYPE, destination: _Destination, links: list[RedditPostLink]
+    context: ContextTypes.DEFAULT_TYPE,
+    destination: _Destination,
+    links: list[RedditPostLink],
+    wanted_subreddits: set[str] | None,
+    pending_keys: list[str],
+    delete_message_id: int | None,
+    language: Language,
 ) -> None:
     """
-    Get the posts of the links of a message and send them, one after the other
+    Get the posts of the links of a message and send them, one after the other, and delete the message
+    if all of them were sent and the chat says so
     :param context: Context of callback
     :param destination: Where to send the posts
     :param links: The links
+    :param wanted_subreddits: The names of the subreddits (in lower case) that the chat wants the posts
+    of, None if it wants the posts of any subreddit
+    :param pending_keys: What says that the links are being got (see _pending_links)
+    :param delete_message_id: The message with the links, to delete it when all the posts are sent (None
+    to leave it)
+    :param language: The language of the chat
     :return: None
     :raises TelegramError: If Telegram does not take the messages of the bot
     """
 
+    group_chat = destination.group_chat
     try:
         async with _get_link_semaphore():
-            state = _RunState()
+            with using_language(language):
+                state = _RunState()
+                sent = 0
 
-            try:
-                async with asyncpraw.Reddit(
-                    client_id=Env.REDDIT_CLIENT_ID.get(),
-                    client_secret=Env.REDDIT_CLIENT_SECRET.get(),
-                    user_agent=Env.REDDIT_USER_AGENT.get(),
-                ) as connection:
-                    for link in links:
-                        await _post_link(context, connection, destination, link, state)
-                        if state.should_stop:
-                            break
+                try:
+                    async with _open_reddit() as connection:
+                        for link in links:
+                            if await _post_link(
+                                context, connection, destination, link, state, wanted_subreddits
+                            ):
+                                sent += 1
 
-            except AsyncPRAWException as e:  # e.g. the credentials of reddit are not set
-                logging.error(f"Reddit can't be used to get the posts of links: {e}")
+                            if state.should_stop:
+                                break
+
+                except AsyncPRAWException as e:  # e.g. the keys of reddit are not set
+                    logging.error(f"Reddit can't be used to get the posts of links: {e}")
+                    return
+
+                if sent == len(links) and delete_message_id is not None:
+                    await _delete_link_message(context, destination.chat_id, delete_message_id)
+
+                # What the chat deletes (the capacity, the auto delete time) counts the posts of links too
+                if sent and group_chat is not None:
+                    await _delete_posts_safely(
+                        context, reddit_group_service.get_settings_or_none(group_chat)
+                    )
 
     finally:
-        _release_links(links)
+        if group_chat is not None:
+            _release_links(group_chat.id, pending_keys)
+
+
+async def _delete_link_message(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int | str, message_id: int
+) -> None:
+    """
+    Delete the message that had the links of the posts that were sent. The bot needs the right to delete
+    messages for it (the Reddit setting of the chat says it when it is turned on): without it the message
+    stays, which is no reason to say anything
+    :param context: Context of callback
+    :param chat_id: The chat of the message
+    :param message_id: The message
+    :return: None
+    """
+
+    try:
+        await context.bot.delete_message(chat_id, message_id)
+    except TelegramError as e:
+        logging.info(f"Could not delete the message with the reddit link in chat {chat_id}: {e}")
 
 
 async def _post_link(
@@ -1685,19 +2357,22 @@ async def _post_link(
     destination: _Destination,
     link: RedditPostLink,
     state: _RunState,
+    wanted_subreddits: set[str] | None,
 ) -> bool:
     """
-    Get the post of a link, and send it if it is one that the bot sends: of one of its four
-    subreddits, that is not for adults and was not taken down. Whoever asked for it is not told if
-    it is not (the link may be anything, and the bot doesn't answer to it), except for a post of the
-    four subreddits that was taken down, and for one that has a video of YouTube when the bot can't
-    download from YouTube (see _send_submission): the link is of a post that was there, and it is not
-    sent for a reason that the bot knows, so it says it
+    Get the post of a link, and send it if it is one that the chat wants: of one of the subreddits that it
+    wants (any, if it says so), that is not for adults and was not taken down. Whoever asked for it is
+    not told if it is not (the link may be anything, and the bot doesn't answer to it), except for a post
+    that was taken down, and for one that has a video of YouTube when the bot can't download from
+    YouTube (see _send_submission): the link is of a post that was there, and it is not sent for a reason
+    that the bot knows, so it says it
     :param context: Context of callback
     :param connection: The connection to reddit
     :param destination: Where to send the post
     :param link: The link
     :param state: What happened so far with the links of the message
+    :param wanted_subreddits: The names of the subreddits (in lower case) that the chat wants the posts
+    of, None if it wants the posts of any subreddit
     :return: True if the post was sent
     """
 
@@ -1714,21 +2389,21 @@ async def _post_link(
         return False
 
     subreddit_name = get_submission_subreddit_name(submission)
-    if not is_subreddit_of_the_bot(subreddit_name):
+    if wanted_subreddits is not None and subreddit_name.lower() not in wanted_subreddits:
         logging.debug(
             f"The reddit post of the link {link.key} is in r/{subreddit_name}, ignoring it"
         )
         return False
 
-    # A post that was taken down (the timers don't send them either): whoever sent the link is told,
-    # as it is not that the link is wrong
+    # A post that was taken down (nothing sends them): whoever sent the link is told, as it is not that
+    # the link is wrong
     removal = get_post_removal(submission)
     if removal is not None:
         logging.debug(f"The reddit post of the link {link.key} was taken down ({removal})")
         await _tell_user(context, destination, _get_removal_text(removal, subreddit_name))
         return False
 
-    # The posts for adults are not sent by the timers either, and nothing is said about them
+    # The posts for adults are not sent by the bot, and nothing is said about them
     if getattr(submission, "over_18", False):
         logging.debug(f"The reddit post of the link {link.key} is not for the group, ignoring it")
         return False

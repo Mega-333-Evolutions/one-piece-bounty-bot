@@ -494,16 +494,18 @@ def get_utc_offset(timezone_name: str) -> str:
     timezone = ZoneInfo(timezone_name)
     # Get the current UTC offset for the timezone
     current_offset = datetime.datetime.now(timezone).utcoffset()
-    # Extract hours and minutes from the offset
-    hours, minutes = divmod(current_offset.total_seconds(), 3600)
+    # Extract hours and minutes from the offset (the minutes of the remainder, not its seconds, so
+    # that the timezones that are not on a whole hour are right: +05:30, +05:45, -03:30 ...)
+    total_minutes = round(current_offset.total_seconds() / 60)
+    hours, minutes = divmod(abs(total_minutes), 60)
     # Determine if the offset is positive or negative
-    if hours < 0:
+    if total_minutes < 0:
         sign = "-"
     else:
         sign = "+"
 
     # Format the offset as a string
-    offset_str = f"{sign}{abs(int(hours)):02}:{abs(int(minutes)):02}"
+    offset_str = f"{sign}{hours:02}:{minutes:02}"
 
     return offset_str
 

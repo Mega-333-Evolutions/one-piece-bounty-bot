@@ -205,7 +205,9 @@ ANTI_SPAM_TIME_INTERVAL_SECONDS = Environment(
 )
 
 # REDDIT
-# Enable reddit posts from r/onepiece and r/memepiece
+# Enable the reddit posts of the groups: the ones that are sent on a schedule or as soon as they are
+# posted, and the ones of the links that people send (each group turns them on in the Reddit setting
+# of its /settings, and chooses its subreddits there)
 ENABLE_REDDIT_POSTS = Environment("ENABLE_REDDIT_POSTS", default_value="True")
 # Reddit client id
 REDDIT_CLIENT_ID = Environment("REDDIT_CLIENT_ID", can_be_empty=True)
@@ -213,15 +215,6 @@ REDDIT_CLIENT_ID = Environment("REDDIT_CLIENT_ID", can_be_empty=True)
 REDDIT_CLIENT_SECRET = Environment("REDDIT_CLIENT_SECRET", can_be_empty=True)
 # Reddit username
 REDDIT_USER_AGENT = Environment("REDDIT_USER_AGENT", can_be_empty=True)
-# Reddit One Piece Subreddit
-REDDIT_ONE_PIECE_SUBREDDIT = Environment("REDDIT_ONE_PIECE_SUBREDDIT", default_value="onepiece")
-# Reddit Meme Piece Subreddit
-REDDIT_MEME_PIECE_SUBREDDIT = Environment("REDDIT_MEME_PIECE_SUBREDDIT", default_value="memepiece")
-# Subreddits a reddit post is taken from when r/onepiece and r/memepiece have no new post at the
-# time of a reddit post, separated by |. Their order is chosen at random every time
-REDDIT_FALLBACK_SUBREDDITS = Environment(
-    "REDDIT_FALLBACK_SUBREDDITS", default_value="OnePiecePowerScaling|onepiecetheories"
-)
 # The most characters of the description of a reddit post that are sent (the rest is cut, with the
 # button of the post to read it all). A rich message can have 32,768 characters, which is what the
 # description is let to have by default (the title and the rest of the message take some of them).
@@ -406,31 +399,18 @@ SHOULD_RUN_ON_STARTUP_RESET_BOUNTY_MESSAGE_LIMIT = Environment(
     "SHOULD_RUN_ON_STARTUP_RESET_BOUNTY_MESSAGE_LIMIT", default_value="False"
 )
 
-# Reddit post One Piece. Default: Every day at 00:00 and 12:00
-CRON_REDDIT_POST_ONE_PIECE = Environment(
-    "CRON_REDDIT_POST_ONE_PIECE", default_value="0 */2 * * *"
+# Reddit posts of the groups. Default: Every 1 minute (it does what is due for each group: the posts
+# are sent at the whole hours of the time zone of the group, as its Reddit setting says, so this
+# is also how soon the instant posts are sent and the posts are deleted)
+CRON_REDDIT_GROUP_POSTS = Environment("CRON_REDDIT_GROUP_POSTS", default_value="*/1 * * * *")
+ENABLE_TIMER_REDDIT_GROUP_POSTS = Environment(
+    "ENABLE_TIMER_REDDIT_GROUP_POSTS", default_value="True"
 )
-ENABLE_TIMER_REDDIT_POST_ONE_PIECE = Environment(
-    "ENABLE_TIMER_REDDIT_POST_ONE_PIECE", default_value="True"
+SHOULD_LOG_TIMER_REDDIT_GROUP_POSTS = Environment(
+    "SHOULD_LOG_TIMER_REDDIT_GROUP_POSTS", default_value="False"
 )
-SHOULD_LOG_TIMER_REDDIT_POST_ONE_PIECE = Environment(
-    "SHOULD_LOG_TIMER_REDDIT_POST_ONE_PIECE", default_value="False"
-)
-SHOULD_RUN_ON_STARTUP_REDDIT_POST_ONE_PIECE = Environment(
-    "SHOULD_RUN_ON_STARTUP_REDDIT_POST_ONE_PIECE", default_value="False"
-)
-# Reddit Meme post Piece. Default: Every day at 06:00 and 18:00
-CRON_REDDIT_POST_MEME_PIECE = Environment(
-    "CRON_REDDIT_POST_MEME_PIECE", default_value="0 1-23/2 * * *"
-)
-ENABLE_TIMER_REDDIT_POST_MEME_PIECE = Environment(
-    "ENABLE_TIMER_REDDIT_POST_MEME_PIECE", default_value="True"
-)
-SHOULD_LOG_TIMER_REDDIT_POST_MEME_PIECE = Environment(
-    "SHOULD_LOG_TIMER_REDDIT_POST_MEME_PIECE", default_value="False"
-)
-SHOULD_RUN_ON_STARTUP_REDDIT_POST_MEME_PIECE = Environment(
-    "SHOULD_RUN_ON_STARTUP_REDDIT_POST_MEME_PIECE", default_value="False"
+SHOULD_RUN_ON_STARTUP_REDDIT_GROUP_POSTS = Environment(
+    "SHOULD_RUN_ON_STARTUP_REDDIT_GROUP_POSTS", default_value="False"
 )
 
 # Send scheduled predictions. Default: Every 1 minute

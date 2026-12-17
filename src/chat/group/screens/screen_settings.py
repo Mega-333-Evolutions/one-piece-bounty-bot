@@ -18,6 +18,8 @@ async def manage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     inline_keyboard: list[list[Keyboard]] = [
         # Features
         [Keyboard(phrases.GRP_KEY_SETTINGS_FEATURES, screen=Screen.GRP_SETTINGS_FEATURES)],
+        # Reddit
+        [Keyboard(phrases.GRP_KEY_SETTINGS_REDDIT, screen=Screen.GRP_SETTINGS_REDDIT)],
         # Auto delete
         [Keyboard(phrases.GRP_KEY_SETTINGS_AUTO_DELETE, screen=Screen.GRP_SETTINGS_AUTO_DELETE)],
         # Language

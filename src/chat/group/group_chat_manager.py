@@ -43,6 +43,10 @@ from src.chat.group.screens.screen_settings_auto_delete import (
 from src.chat.group.screens.screen_settings_language import (
     manage as manage_screen_settings_language,
 )
+from src.chat.group.screens.screen_settings_reddit import (
+    manage as manage_screen_settings_reddit,
+    manage_pending_reply as manage_reddit_settings_reply,
+)
 from src.chat.group.screens.screen_settings_features import manage as manage_screen_features
 from src.chat.group.screens.screen_silence import manage as manage_screen_silence
 from src.chat.group.screens.screen_silence_end import manage as manage_screen_silence_end
@@ -130,10 +134,15 @@ async def manage(
             ):
                 return
 
-    # The link to a post of reddit that someone sends in the main group is answered with the post,
-    # when the Reddit Post setting of the features of the group is on (see reddit_service.py)
-    if is_main_group(group_chat) and not is_callback:
-        await manage_message_links(update, context)
+    if not is_callback:
+        # The answer of an admin to what the bot asked in the Reddit settings (the name of a
+        # subreddit, a location for the time zone) is not a message for anything else
+        if await manage_reddit_settings_reply(update, context, user, group_chat):
+            return
+
+        # The link to a post of reddit that someone sends is answered with the post, when the
+        # Reddit settings of the chat say so (see reddit_service.py)
+        await manage_message_links(update, context, user, group_chat)
 
     if command is Command.ND:
         return
@@ -269,6 +278,19 @@ async def dispatch_screens(
 
         case Screen.GRP_SETTINGS_LANGUAGE:  # Language
             await manage_screen_settings_language(update, context, inbound_keyboard, group_chat)
+
+        case (  # Reddit
+            Screen.GRP_SETTINGS_REDDIT
+            | Screen.GRP_SETTINGS_REDDIT_SUBREDDITS
+            | Screen.GRP_SETTINGS_REDDIT_LINKS
+            | Screen.GRP_SETTINGS_REDDIT_FREQUENCY
+            | Screen.GRP_SETTINGS_REDDIT_TIMEZONE
+            | Screen.GRP_SETTINGS_REDDIT_AUTO_DELETE
+            | Screen.GRP_SETTINGS_REDDIT_CAPACITY
+        ):
+            await manage_screen_settings_reddit(
+                update, context, inbound_keyboard, group_chat, command.screen
+            )
 
         case _:  # Unknown screen
             if update.callback_query is not None:
