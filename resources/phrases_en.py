@@ -2501,7 +2501,7 @@ GRP_KEY_REDDIT_TIMEZONE = "Time zone"
 GRP_KEY_REDDIT_INSTANT = "Instant posts"
 GRP_KEY_REDDIT_DELETE_PREVIOUS = "Delete previous"
 GRP_KEY_REDDIT_AUTO_DELETE = "Auto delete: {}"
-GRP_KEY_REDDIT_CAPACITY = "Capacity: {}"
+GRP_KEY_REDDIT_CAPACITY = "Keep latest: {}"
 
 # Subreddits
 GRP_TXT_REDDIT_SUBREDDITS = (
@@ -2598,12 +2598,12 @@ GRP_REDDIT_TIMEZONE_UNAVAILABLE = (
     "I can't look up locations right now. Try again in a few minutes."
 )
 
-# Auto delete and capacity
+# Auto delete and keep latest (the setting is called capacity in the code and the database)
 GRP_TXT_REDDIT_AUTO_DELETE = (
     "*Auto delete*\n\nHow long to keep the Reddit posts I send before I delete them."
     "\n\nCurrent setting: *{}*"
 )
 GRP_TXT_REDDIT_CAPACITY = (
-    "*Capacity*\n\nHow many of my latest Reddit posts to keep. The older ones are deleted."
+    "*Keep latest*\n\nHow many of my latest Reddit posts to keep. The older ones are deleted."
     "\n\nCurrent setting: *{}*"
 )

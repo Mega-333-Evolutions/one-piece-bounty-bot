@@ -2503,7 +2503,7 @@ GRP_KEY_REDDIT_TIMEZONE = "منطقه زمانی"
 GRP_KEY_REDDIT_INSTANT = "پست فوری"
 GRP_KEY_REDDIT_DELETE_PREVIOUS = "حذف پست قبلی"
 GRP_KEY_REDDIT_AUTO_DELETE = "حذف خودکار: {}"
-GRP_KEY_REDDIT_CAPACITY = "ظرفیت: {}"
+GRP_KEY_REDDIT_CAPACITY = "حفظ آخرین‌ها: {}"
 
 # ساب‌ردیت‌ها
 GRP_TXT_REDDIT_SUBREDDITS = (
@@ -2599,11 +2599,11 @@ GRP_REDDIT_TIMEZONE_UNAVAILABLE = (
     "الان نمی‌توانم موقعیت‌ها را جستجو کنم. چند دقیقه دیگر دوباره تلاش کنید."
 )
 
-# حذف خودکار و ظرفیت
+# حذف خودکار و حفظ آخرین‌ها (در کد و پایگاه داده نامش capacity است)
 GRP_TXT_REDDIT_AUTO_DELETE = (
     "*حذف خودکار*\n\nپست‌های ردیتی که فرستاده‌ام را پس از چه مدتی حذف کنم؟\n\nتنظیم فعلی: *{}*"
 )
 GRP_TXT_REDDIT_CAPACITY = (
-    "*ظرفیت*\n\nچند تا از آخرین پست‌های ردیت من نگه داشته شود؟ پست‌های قدیمی‌تر حذف می‌شوند."
+    "*حفظ آخرین‌ها*\n\nچند تا از آخرین پست‌های ردیت من نگه داشته شود؟ پست‌های قدیمی‌تر حذف می‌شوند."
     "\n\nتنظیم فعلی: *{}*"
 )
