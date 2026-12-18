@@ -185,7 +185,7 @@ UPDATES_CHAT_ID = Environment("UPDATES_CHAT_ID")
 # Global Leaderboard link in local leaderboard messages) instead of the private /c/ link format
 UPDATES_CHAT_USERNAME = Environment("UPDATES_CHAT_USERNAME", default_value="Bounty_Bot_Updates")
 # Support group id
-SUPPORT_GROUP_LINK = Environment("SUPPORT_GROUP_LINK", default_value="https://t.me/One_Piece_chats")
+SUPPORT_GROUP_LINK = Environment("SUPPORT_GROUP_LINK", default_value="https://t.me/bounty_support_group")
 
 # TgRest Channel ID
 TG_REST_CHANNEL_ID = Environment("TG_REST_CHANNEL_ID", can_be_empty=True)
