@@ -5009,6 +5009,51 @@ Everything runs with the code of the project; only Telegram, Reddit and the cloc
 - Many chats at once: the timer was tested with a few chats and fakes, not with real load.
 - **How to try it**: in a group, `/settings` -> Reddit -> turn Reddit on: the screen says the time of the **next post**. Send the link of a post of r/OnePiece and the bot answers with the post. If something is wrong the log of the bot has the lines `Error sending the reddit post of chat ...` or `Telegram failed to take the reddit post of chat ...`: send me them.
 
+## Round 18 (Dec 18): the permanent sentence said "0 seconds" in /status
+
+This round is pushed straight to `main`, as one small commit on top of `939c229` (the new name of Keep latest, in Round 17). The file that it changes is in **Files**.
+
+What you reported (Dec 18, with a screenshot of a status): the profile of a prisoner says `Remaining sentence: 0 seconds` for the users to whom you gave a **permanent** sentence, and you asked to fix it.
+
+### 1. The cause (`screen_status.py`)
+
+The line asked the wrong user. To say what is left of the sentence, the code looked at `user.impel_down_is_permanent`, and `user` is the one that **asked** for the status, not the one whose status is shown (`target_user`). When somebody checks his own status, the two are the same user and the line was right, which is why it did not show before. When you check **another** user (in reply to his message, as in your screenshot: `Requested by Bharath`), `user` is you, who is not in Impel Down for ever, so the code took the way of a sentence that has an end and wrote the time left of it. A permanent sentence has no release date, and the time left of no date is `0 seconds`.
+
+The same line also went wrong the other way: a boss who is himself in Impel Down for ever saw `Permanent` for the sentence of another user that has an end (and not the time that is left).
+
+### 2. The fix
+
+One word: the line looks at `target_user.impel_down_is_permanent` now. A permanent sentence says **Remaining sentence: Permanent** (in Persian `مدت باقی‌مانده محکومیت: دائمی`) to whoever sees the line, and a sentence with an end keeps saying the time that is left. The two phrases were already in both languages (`SHOW_USER_STATUS_REMAINING_SENTENCE` and `SHOW_USER_STATUS_PERMANENT_IMPEL_DOWN`), so **no phrase was added or changed**. A status is built each time that it is asked, so **nothing is stored and nothing is migrated**: every status that is asked after the deploy is right, for the users that already have a permanent sentence too.
+
+I looked at every other place that reads the flag or the date of a sentence: the Crew member screen already said `Permanent` for the right user, and the bail screens, the daily reward and the notifications are about a sentence with an end or take it from its own log. Who sees the line did not change (the user himself and the bosses).
+
+### Files
+
+| File | What |
+|---|---|
+| `src/chat/common/screens/screen_status.py` | `user.impel_down_is_permanent` -> `target_user.impel_down_is_permanent` in the line of the remaining sentence (with a comment that says why) |
+| `MIGRATION_NOTES.md` | this section |
+
+### Tested
+
+As in Round 17: the code of the project, only Telegram is fake, a throwaway database in memory (SQLite), and **the tests are not in the repository**.
+
+- `test_status_sentence` (146 checks) runs the real `/status` code (`screen_status.manage`) and looks at the text and the buttons that it sends, in English and in Persian, in a group and in the private chat:
+  - a boss checks a **permanent** prisoner: it says Permanent, no `0 seconds`, no bail guide, no bail button. The sentence is given in 4 ways: with the code of the bot (`add_sentence`), a flag with no date, a flag with an old date and a flag with a date far away;
+  - a boss checks a prisoner **with an end**: the time left (`1 day 6 hours`), the bail guide and the bail button;
+  - the own status of a permanent, a temporary and a free user; a boss that is in Impel Down for ever checking a temporary, a permanent and a free user, and a free boss checking him;
+  - a user that is not a boss does not see the line (as before); a boss checking a free user sees no sentence at all.
+- **Before the fix 32 of the 146 checks failed** (the permanent prisoners with `Remaining sentence: 0 seconds` as in your screenshot, in both languages, and the boss that is in Impel Down himself) and all pass after it, on **Python 3.13 and on Python 3.11.18**.
+- The suites of Round 17 and the two GIF suites were run again: 1,993 + 131 checks, 0 failed (Python 3.13 and 3.11). With this round: **2,139 + 131 = 2,270 checks, 0 failed**. The 34 suites of the earlier rounds are still not in the repository and were not run again (last run on `4499ca3`: 34 suites, 4,138 checks, 0 failed).
+- Mutation tests (the line broken on purpose, on a copy): the old bug, never permanent, always permanent, either of the two is permanent, both have to be permanent, and three changes of the bail guide of the same screen: **8 changes, 8 caught**.
+- Lint: black wants no new place; pyflakes says nothing new (of `screen_status.py` it says what it said before: imports that are not used); the secret scan finds nothing.
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram**: the test makes the same text with the same code, but I did not see it in your app.
+- **How your permanent sentences are written.** The bot gives only the sentence with an end of a lost plunder: the code that gives a permanent one (source `admin`) is not in this repository, so I could not see what it writes in the database. The tests use 4 shapes of it and all say Permanent. If a user still shows a time, send me what his `/status` says and I will look at the row.
+- **Not changed**: the time that is left of a sentence with an end is written with English words (`1 day 6 hours`) also in the Persian text, like the other durations of the project.
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order

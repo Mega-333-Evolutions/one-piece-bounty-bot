@@ -176,9 +176,11 @@ async def manage(
             escape_valid_markdown_chars(location_name)
         )
 
-        # Remaining sentence if arrested
+        # Remaining sentence if arrested. It is the sentence of the user whose status is shown,
+        # not of the one that asked for it (a permanent sentence has no release date, so the time
+        # left of it would read 0 seconds)
         if target_user.is_arrested():
-            if not user.impel_down_is_permanent:
+            if not target_user.impel_down_is_permanent:
                 remaining_time = get_remaining_duration(target_user.impel_down_release_date)
             else:
                 remaining_time = phrases.SHOW_USER_STATUS_PERMANENT_IMPEL_DOWN
