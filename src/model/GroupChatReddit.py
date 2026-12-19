@@ -56,6 +56,9 @@ class GroupChatReddit(BaseModel):
 
     # What happens to the posts that were sent
     auto_delete_minutes: int | IntegerField = IntegerField(null=True)  # None: never
+    # The time that the auto delete had when its switch turned it off, which the switch brings back
+    # when it turns it on again (None: the switch did not turn it off)
+    auto_delete_last_minutes: int | IntegerField = IntegerField(null=True)
     delete_previous: bool | BooleanField = BooleanField(default=False)
     capacity: int | SmallIntegerField = SmallIntegerField(null=True)  # None: no limit
 
@@ -71,3 +74,17 @@ class GroupChatReddit(BaseModel):
 
 
 GroupChatReddit.create_table()
+
+# Auto-migrate: add the column of the time that the switch of the auto delete brings back
+try:
+    from playhouse.migrate import SchemaMigrator, migrate as pw_migrate
+    from src.model.BaseModel import db_obj
+
+    _migrator = SchemaMigrator.from_database(db_obj.get_db())
+    pw_migrate(
+        _migrator.add_column(
+            "group_chat_reddit", "auto_delete_last_minutes", IntegerField(null=True)
+        ),
+    )
+except Exception:
+    pass  # Column already exists

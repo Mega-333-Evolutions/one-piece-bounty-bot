@@ -4860,7 +4860,7 @@ What you asked (Dec 13, one message), in its order:
 4. A **frequency**, 2 hours by default: a post of the 1st subreddit, 2 hours later one of the 2nd, and so on through the subreddits that are on, then the 1st again.
 5. A **time zone** (the code of the time zone of the private /settings is reused), IST by default; the posts are sent at the **whole hours** of it (00:00, 01:00, 02:00 ... minutes 00).
 6. **Instant posts**: a post is sent as soon as a new post is made on a subreddit that is on. While it is on, the frequency and the time zone are off; turning it off turns on again the ones that it turned off.
-7. **Auto delete** with 15m, 30m, 1h, 2h, 6h, 12h and 48h, off by default.
+7. **Auto delete** with 15m, 30m, 1h, 2h, 6h, 12h and 48h, off by default (since Dec 19: 3h instead of 2h, 24h added, and an on/off switch on its screen, see Round 20).
 8. **Delete the previous post** when a new one is sent: for the posts that the bot sends by itself, not for the ones of the links.
 9. A **capacity** of 2, 3, 4, 5, 10, 15 or 20: only that many of the latest posts of the bot are kept. (On Dec 17 you asked for another name for it: it is called **Keep latest** now, see 10.)
 10. A subreddit that has nothing to post at its turn is **skipped** (your example with 4 subreddits at 2:00 am): the next one is tried, and so on. The skipped one waits for its turn again, and the next time starts after the one that posted.
@@ -4892,7 +4892,7 @@ What you asked (Dec 13, one message), in its order:
   when Reddit can't answer right now the bot says so and adds nothing. After a refusal the same message asks again (the 10 minutes start over).
 - **Links.** `Upload posts from links` (switch) · `Admins only` / `Everyone` · `Enabled subreddits` / `All subreddits` · `Delete the link after posting` (switch). If the last is turned on and the bot can't delete messages there (it is not an admin, or has no "Delete messages" right) it is turned on anyway and a popup says what to give the bot.
 - **Frequency**: a switch, and 1, 2, 3, 4, 6, 8, 12 and 24 hours. **Time zone**: a switch, `🔄 Change time zone` (the location is asked for in a reply, as for the subreddits; **the code of the private time zone screen is used**, `get_timezone_from_location`) and `🔄 Default (Asia/Kolkata)`; the screen says the time there now, the zone and its UTC offset.
-  **Auto delete**: off, 15m, 30m, 1h, 2h, 6h, 12h, 48h. **Keep latest**: off, 2, 3, 4, 5, 10, 15, 20.
+  **Auto delete**: off, 15m, 30m, 1h, 2h, 6h, 12h, 48h (since Dec 19: off, 15m, 30m, 1h, 3h, 6h, 12h, 24h, 48h, with an on/off switch, see Round 20). **Keep latest**: off, 2, 3, 4, 5, 10, 15, 20.
 - While **Instant posts** is on the Frequency and Time zone screens say so, and a change there is refused with a popup (they are off, see 3).
 - The 7 screens are registered as commands, and `group_chat_manager.manage` looks at a message in this order: the reply of an admin to a question of the bot, then the links, then the commands.
 
@@ -5093,6 +5093,74 @@ As in Round 17: the code of the project, only Telegram (and the giving of the bo
 
 - **Nothing was sent to the real Telegram.** I could not look at the secrets of your deployment either: if there is no `TEXT_MESSAGE_BOUNTY_GROUP_ID` in them, the default `-1003882380501` is used (it is a chat id, not a secret).
 - **You wrote "3 words or more" and "500m". The code says otherwise and I did not change it**: a text needs **more than 3 words** (4 or more; a text of exactly 3 words is not paid, it was so in the first commit of the project), and the default amount is `500000`, not 500 million (a `MAIN_GROUP_TEXT_MESSAGE_BOUNTY_REWARD` in your secrets would make it so). Tell me if you want either of them different.
+
+## Round 20 (Dec 19): Auto delete has 3h and 24h instead of 2h, and its screen starts with an on/off switch
+
+This round is pushed straight to `main`, as one commit on top of `af23a97` (Round 19). The files that it changes are in **Files**.
+
+What you asked (Dec 19), in two messages:
+
+1. With a screenshot of the Auto delete screen of a group: "Remove 2h and add 3h. Also add 24h."
+2. After I told you that I had put the nine buttons (Off and the eight times) in three rows of three: "make it like this: 1st row on/off button, 2nd row 4 buttons, 3rd row 4 buttons." (The three rows of three were never pushed.)
+
+### 1. The times
+
+The list is now **15m, 30m, 1h, 3h, 6h, 12h, 24h, 48h** (`AUTO_DELETE_MINUTES_VALUES = (15, 30, 60, 180, 360, 720, 1440, 2880)`). 24h deletes a post once it is 24 hours old. 48h is still deleted 10 minutes early (47h50m), because Telegram does not let a bot delete its own message that is 48 hours old (`MAX_AUTO_DELETE_MINUTES`, as before).
+
+**The chats that had 2h keep it.** Nothing is changed in the database for them, so they keep deleting after 2 hours (the job that deletes only looks at the number of minutes, not at the list). On their screens the main button says `Auto delete: 2h` in green, the Auto delete screen says `Current setting: 2h` and its switch is green with `Auto delete: 2h`, but none of the times is picked, because 2h is not one of them any more. A 2h button of a message that was still open does nothing. Their admins pick another time when they want.
+
+I could not look at your database, so I do not know how many chats have 2h. If you want all of them moved to 3h it is one line (`UPDATE group_chat_reddit SET auto_delete_minutes = 180 WHERE auto_delete_minutes = 120`). I did not do it, because the time of a chat is the choice of its admins.
+
+### 2. The screen
+
+Like the Frequency screen: **the first row is a switch**, then the times, four in a row, then Back.
+
+```
+[ ☑ Auto delete: Off ]                       red when it is off; green (✅ Auto delete: 3h) when it is on
+[ 15m ] [ 30m ] [ 1h ]  [ 3h ]
+[ 6h ]  [ 12h ] [ 24h ] [ 48h ]
+[ Back ]
+```
+
+- **The switch** turns the auto delete off and on. **Turning it off keeps its time and turning it on brings that time back.** When there is no time to bring back (it was never on) it turns on with **24h**. A kept time that is not one of the times any more (the 2h) is not brought back either: it turns on with 24h.
+- **Picking a time turns the auto delete on with that time**, also when it was off, so that a time button always does what it says. The time that is picked has the mark and is green. While the auto delete is off none is picked.
+- **The Off button is not in the list any more** (the switch is the way to turn it off). The Off button of a message that was open before the deploy still works and turns it off, so nobody is left with a button that does nothing.
+- The text is the same in English and in Persian (`حذف خودکار: خاموش`, `حذف خودکار: 3 ساعت`). **No phrase was added or changed**: the text of the switch is the one of the button of the main screen.
+- The Frequency and Keep latest screens did not change.
+
+### 3. The new column
+
+The switch needs a place to keep the time while the auto delete is off: **`group_chat_reddit.auto_delete_last_minutes`**, a number that may be empty. **The bot adds it by itself when it starts** (an `ALTER TABLE ... ADD COLUMN`, written like the other columns that were added later, for example the language of a group; on every start after the first, the error "the column is there already" is ignored).
+
+- No row is touched: every chat has the new column empty. `auto_delete_minutes` means what it meant (empty: off), so the job that deletes, the scheduler and the main screen did not change.
+- If the column could not be added, every query of the Reddit settings would fail until it is. If the Reddit settings do not open after the deploy, look at the log of the first start. Going back to the old code later leaves the column in the table and does no harm.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/service/reddit_group_service.py` | the times (3h instead of 2h, 24h added), `DEFAULT_AUTO_DELETE_MINUTES` (24h), `set_auto_delete_minutes()` and `set_auto_delete_enabled()` (the switch keeps and brings back the time) |
+| `src/chat/group/screens/screen_settings_reddit.py` | the Auto delete screen: its switch (`RedditOption.AUTO_DELETE`), the times from the list of the service, `get_auto_delete_keyboard()`; the Off of the list is not made any more (and the old one is still understood) |
+| `src/model/GroupChatReddit.py` | the column `auto_delete_last_minutes` and the code that adds it to a table that is there already |
+| `MIGRATION_NOTES.md` | this section, and a pointer to it in the lines of Round 17 that list the old times |
+
+### Tested
+
+As in Round 17: the code of the project, only Telegram is fake, a throwaway database in memory (SQLite), and **the tests are not in the repository**.
+
+- `test_reddit_screens` (1,442 checks): the screen has the switch, four times, four times and Back, in English and in Persian; the colour and the text of the switch in each state; each of the eight times picked (the switch turns green and says it, only that time is green and marked); numbers that are not times (45, 120, 0, -15, 2881, text, 1.5, True) are not taken, and a number that is written as text is taken as the number (like the Frequency screen); the switch in every order (first time: 24h; off keeps the time; on brings it back; a time picked while it is off; a switch of an old message that asks for what it already is changes nothing and does not lose the kept time; a switch of any other option, or of none, is not this switch; the Off button of before); Back after the switch presses nothing on the main screen; a topic and its group do not share the switch; a chat that had 2h (main screen, the screen, an old 2h button, 3h picked, the switch off and on gives 24h, Persian); the button data of the Auto delete screen is 50 characters of the 64 that Telegram allows (the longest of all the screens is 57).
+- `test_reddit_group_service` (325 checks): the times and the default; both functions with every time, with the numbers that are refused, with a kept time that is empty, is the old 2h or is junk; nothing is to be deleted while it is off, whatever time is kept.
+- `test_reddit_scheduler` (221 checks): posts are deleted at 3h, 24h and 2h when their time comes and not before; with the switch off nothing is deleted (the kept time does not delete) and when it is on again the old post goes.
+- `test_reddit_column_migration` (20 checks, new): the bot is started four times, each time as a program of its own, on one SQLite file. The first time with **the model of Round 19** (`af23a97`) to make the database of before (a chat with the auto delete on at 1h and 5 to keep, and a chat with Reddit off); then with the new code: the column is added, every row and column is kept and the switch works on them (off keeps 1h; on gives 24h to the chat that had nothing); then two more starts (every restart of the bot): no error, one column, the same data; and a new database has the column from its table.
+- All of them on **Python 3.13 and 3.11.18**, with the other suites and the two GIF suites (3.11): **2,455 + 131 = 2,586 checks, 0 failed**. The 34 suites of the earlier rounds are still not in the repository and were not run again (last run on `4499ca3`: 34 suites, 4,138 checks, 0 failed).
+- Mutation tests (the code broken on purpose, one change at a time, on a copy): **151 changes of the Reddit code, 150 caught**; 34 of them are of this round: the list of the times (a wrong time, 2h still there, no 24h), the setters (any time taken, not saved, the kept time lost or brought back wrongly, another default), the screen (the switch doing nothing, always on, always off, taking any option, the old Off button, a time that is not a number, the switch last, the colours, the kept time shown as picked) and the column (not added, wrong table, wrong name, not empty, missing in the model). Three of them were not caught the first time and each got a check (a switch of another option, a time written as text, two options with the same value). The one that is left is the one of Round 17 that changes nothing that can be seen (a second filter of the same posts in the database query, which the code does again in Python).
+- Lint: black wants no new place; pyflakes says nothing new (the model file says what it said before: names that come from `from peewee import *`); the secret scan of the four files finds only the placeholders and examples of earlier rounds in this file (nothing in the new section and nothing in the code).
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram.** The buttons are the ones that the code builds (I printed them in both languages); I did not see them in your app.
+- **The new column on your real database.** I could only try it on SQLite. On MySQL/TiDB and PostgreSQL it is the same call (`add_column` of an empty-able number) that the project already uses for its other columns, but if it fails there, the Reddit settings fail with it (see 3).
+- **How many chats have 2h** (see 1).
 
 ## Known limitations / things worth knowing
 

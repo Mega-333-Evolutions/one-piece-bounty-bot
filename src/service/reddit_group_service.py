@@ -46,9 +46,14 @@ MAX_SUBREDDITS = len(DEFAULT_SUBREDDITS)
 # 02:00, 04:00...), so that they are at the same times every day
 FREQUENCY_HOURS_VALUES = (1, 2, 3, 4, 6, 8, 12, 24)
 
-# After how many minutes the posts that were sent are deleted: 15 minutes, 30 minutes, 1 hour, 2
-# hours, 6 hours, 12 hours and 48 hours
-AUTO_DELETE_MINUTES_VALUES = (15, 30, 60, 120, 360, 720, 2880)
+# After how many minutes the posts that were sent are deleted: 15 minutes, 30 minutes, 1 hour, 3
+# hours, 6 hours, 12 hours, 24 hours and 48 hours. A chat that was set to another number (2 hours
+# was one of them) keeps it until its admins pick one of these
+AUTO_DELETE_MINUTES_VALUES = (15, 30, 60, 180, 360, 720, 1440, 2880)
+
+# The time that the switch of the auto delete turns it on with when the chat has no time to bring
+# back (see set_auto_delete_enabled): 24 hours
+DEFAULT_AUTO_DELETE_MINUTES = 1440
 
 # How many of the posts that were sent a chat keeps: the latest ones
 CAPACITY_VALUES = (2, 3, 4, 5, 10, 15, 20)
@@ -989,6 +994,54 @@ def forget_old_posts(group_chat: GroupChat, now: datetime.datetime | None = None
 # -------------------------------------------------------------------------------------------------
 # The posts that are deleted
 # -------------------------------------------------------------------------------------------------
+
+
+def set_auto_delete_minutes(settings: GroupChatReddit, minutes: int) -> bool:
+    """
+    Pick after how long the posts that were sent to a chat are deleted. It turns the auto delete
+    on, if it was off
+    :param settings: The settings of the chat
+    :param minutes: How many minutes (one of AUTO_DELETE_MINUTES_VALUES)
+    :return: False if it was not changed: the number is not one of the values
+    """
+
+    if minutes not in AUTO_DELETE_MINUTES_VALUES:
+        return False
+
+    settings.auto_delete_minutes = minutes
+    settings.save()
+    return True
+
+
+def set_auto_delete_enabled(settings: GroupChatReddit, enabled: bool) -> None:
+    """
+    Turn the auto delete of a chat on or off with its switch. Turning it off keeps its time, and
+    turning it on brings that time back. If there is none (or it is not one of the times that can
+    be picked any more, like the 2 hours that a chat could pick before) it is turned on with
+    DEFAULT_AUTO_DELETE_MINUTES
+    :param settings: The settings of the chat
+    :param enabled: True to turn it on
+    :return: None
+    """
+
+    if enabled:
+        if settings.auto_delete_minutes is not None:
+            return
+
+        last_minutes = settings.auto_delete_last_minutes
+        settings.auto_delete_minutes = (
+            last_minutes
+            if last_minutes in AUTO_DELETE_MINUTES_VALUES
+            else DEFAULT_AUTO_DELETE_MINUTES
+        )
+    else:
+        if settings.auto_delete_minutes is None:
+            return
+
+        settings.auto_delete_last_minutes = settings.auto_delete_minutes
+        settings.auto_delete_minutes = None
+
+    settings.save()
 
 
 def select_posts_to_delete(

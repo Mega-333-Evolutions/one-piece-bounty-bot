@@ -56,7 +56,7 @@ class RedditKeys(StrEnum):
 
 class RedditOption(StrEnum):
     """
-    What a button of the main, links, frequency and time zone screens changes
+    What a button of the main, links, frequency, time zone and auto delete screens changes
     """
 
     # Main screen
@@ -68,9 +68,10 @@ class RedditOption(StrEnum):
     LINKS_WHO = "who"
     LINKS_SOURCE = "src"
     LINKS_DELETE = "dl"
-    # Frequency and time zone screens
+    # Frequency, time zone and auto delete screens
     FREQUENCY = "fq"
     TIMEZONE = "tz"
+    AUTO_DELETE = "ad"
 
 
 class RedditAction(StrEnum):
@@ -88,8 +89,7 @@ class RedditAction(StrEnum):
     CHANGE = "chg"
 
 
-# The values of the lists that can be turned off (Off is None)
-AUTO_DELETE_VALUES = [None, *reddit_group_service.AUTO_DELETE_MINUTES_VALUES]
+# The values of the list that can be turned off (Off is None)
 CAPACITY_VALUES = [None, *reddit_group_service.CAPACITY_VALUES]
 
 LIST_ROW_SIZE = 4
@@ -871,16 +871,26 @@ async def manage_auto_delete(
     settings: GroupChatReddit,
 ) -> None:
     """
-    Manage the auto delete screen: how long the posts of the bot stay in the chat. The bot deletes
-    its own messages, so it needs no right for it
+    Manage the auto delete screen: the switch that turns it on or off, and how long the posts of
+    the bot stay in the chat (picking a time turns it on). The bot deletes its own messages, so it
+    needs no right for it
     """
 
     reddit_group_service.clear_pending(settings)
 
     info = _get_info(inbound_keyboard)
-    if RedditKeys.VALUE in info and info[RedditKeys.VALUE] in AUTO_DELETE_VALUES:
-        settings.auto_delete_minutes = info[RedditKeys.VALUE]
-        settings.save()
+    toggle = info.get(ReservedKeyboardKeys.TOGGLE)
+    if info.get(RedditKeys.OPTION) == RedditOption.AUTO_DELETE and toggle is not None:
+        reddit_group_service.set_auto_delete_enabled(settings, bool(toggle))
+    elif RedditKeys.VALUE in info:
+        if info[RedditKeys.VALUE] is None:
+            # The Off button that the list of this screen had before it had a switch: a message of
+            # then can still be open
+            reddit_group_service.set_auto_delete_enabled(settings, False)
+        else:
+            minutes = _get_int(info[RedditKeys.VALUE])
+            if minutes is not None:
+                reddit_group_service.set_auto_delete_minutes(settings, minutes)
 
     await _show(
         update,
@@ -889,13 +899,38 @@ async def manage_auto_delete(
         phrases.GRP_TXT_REDDIT_AUTO_DELETE.format(
             _get_minutes_or_off_text(settings.auto_delete_minutes)
         ),
-        _get_list_keyboard(
-            Screen.GRP_SETTINGS_REDDIT_AUTO_DELETE,
-            AUTO_DELETE_VALUES,
-            settings.auto_delete_minutes,
-            _get_minutes_or_off_text,
-        ),
+        get_auto_delete_keyboard(settings),
     )
+
+
+def get_auto_delete_keyboard(settings: GroupChatReddit) -> list[list[Keyboard]]:
+    """
+    Get the keyboard of the auto delete screen: its switch in the first row, then the times to pick
+    from, four in a row. The time that is picked is green (no time is while it is off)
+    :param settings: The settings of the chat
+    :return: The keyboard
+    """
+
+    screen = Screen.GRP_SETTINGS_REDDIT_AUTO_DELETE
+    keyboard = [
+        [
+            _get_toggle_button(
+                phrases.GRP_KEY_REDDIT_AUTO_DELETE.format(
+                    _get_minutes_or_off_text(settings.auto_delete_minutes)
+                ),
+                settings.auto_delete_minutes is not None,
+                {RedditKeys.OPTION: RedditOption.AUTO_DELETE},
+                screen,
+            )
+        ]
+    ]
+    keyboard += _get_list_keyboard(
+        screen,
+        list(reddit_group_service.AUTO_DELETE_MINUTES_VALUES),
+        settings.auto_delete_minutes,
+        _get_minutes_or_off_text,
+    )
+    return keyboard
 
 
 async def manage_capacity(
