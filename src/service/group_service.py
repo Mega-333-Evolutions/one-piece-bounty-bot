@@ -49,6 +49,26 @@ def is_main_group(group_chat: GroupChat) -> bool:
     return int(group.tg_group_id) == int(main_group_id)
 
 
+def is_text_message_bounty_group(group_chat: GroupChat) -> bool:
+    """
+    Checks if a chat is in the group where the players get bounty for their text messages, which
+    is the one of TEXT_MESSAGE_BOUNTY_GROUP_ID (a setting of its own, it is not the main group)
+    :param group_chat: The group chat
+    :return: True if the chat is in that group (any of its topics too), False otherwise, also if
+    the setting is empty or is not a chat id
+    """
+
+    bounty_group_id = Env.TEXT_MESSAGE_BOUNTY_GROUP_ID.get().strip()
+    if not bounty_group_id:
+        return False
+
+    group: Group = group_chat.group
+    try:
+        return int(group.tg_group_id) == int(bounty_group_id)
+    except ValueError:
+        return False
+
+
 def feature_is_enabled(group_chat: GroupChat, feature: Feature) -> bool:
     """
     Checks if a feature is enabled

@@ -99,7 +99,12 @@ from src.model.error.CustomException import (
 )
 from src.model.error.GroupChatError import GroupChatException
 from src.model.error.PrivateChatError import PrivateChatException
-from src.service.group_service import feature_is_enabled, get_group_or_topic_text, is_main_group
+from src.service.group_service import (
+    feature_is_enabled,
+    get_group_or_topic_text,
+    is_main_group,
+    is_text_message_bounty_group,
+)
 from src.service.message_service import (
     is_command,
     get_message_source,
@@ -1287,7 +1292,8 @@ async def add_text_message_bounty(
     is_callback: bool,
 ) -> None:
     """
-    Award taxable bounty for regular text messages sent by players in the main group.
+    Award taxable bounty for regular text messages sent by players in the group of the text message
+    bounty (TEXT_MESSAGE_BOUNTY_GROUP_ID, which is not the main group).
     """
 
     if is_callback or user is None or user.tg_user_id is None:
@@ -1308,7 +1314,7 @@ async def add_text_message_bounty(
     if update.effective_user is not None and update.effective_user.is_bot:
         return
 
-    if not is_main_group(group_chat) or user.is_arrested():
+    if not is_text_message_bounty_group(group_chat) or user.is_arrested():
         return
 
     await add_or_remove_bounty(

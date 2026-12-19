@@ -171,7 +171,13 @@ AUTHORIZED_GROUPS = Environment("AUTHORIZED_GROUPS", default_value="")
 OWNER_ID = Environment("OWNER_ID", can_be_empty=True)
 # Group chat id
 MAIN_GROUP_ID = Environment("MAIN_GROUP_ID", can_be_empty=True)
-# Bounty awarded for each eligible text message sent in the main group.
+# Chat id of the group where the players get bounty for each eligible text message (the amount is
+# MAIN_GROUP_TEXT_MESSAGE_BOUNTY_REWARD). It is a setting of its own, not the main group. Empty: no
+# group gets it.
+TEXT_MESSAGE_BOUNTY_GROUP_ID = Environment(
+    "TEXT_MESSAGE_BOUNTY_GROUP_ID", default_value="-1003882380501"
+)
+# Bounty awarded for each eligible text message sent in the group of TEXT_MESSAGE_BOUNTY_GROUP_ID.
 MAIN_GROUP_TEXT_MESSAGE_BOUNTY_REWARD = Environment(
     "MAIN_GROUP_TEXT_MESSAGE_BOUNTY_REWARD", default_value="500000"
 )

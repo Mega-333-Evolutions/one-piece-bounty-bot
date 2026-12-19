@@ -5054,6 +5054,46 @@ As in Round 17: the code of the project, only Telegram is fake, a throwaway data
 - **How your permanent sentences are written.** The bot gives only the sentence with an end of a lost plunder: the code that gives a permanent one (source `admin`) is not in this repository, so I could not see what it writes in the database. The tests use 4 shapes of it and all say Permanent. If a user still shows a time, send me what his `/status` says and I will look at the row.
 - **Not changed**: the time that is left of a sentence with an end is written with English words (`1 day 6 hours`) also in the Persian text, like the other durations of the project.
 
+## Round 19 (Dec 18 to Dec 19): the group of the bounty for text messages has an env of its own
+
+This round is pushed straight to `main`, as one small commit on top of `4491336` (your commit that changed the support group link). The files that it changes are in **Files**.
+
+What you asked (Dec 18, evening): the group where the players get bounty for each message of 3 or more words is, you think, the support group; make it a separate env, with the default value `-1003882380501`.
+
+### 1. How it was (`manage_message.add_text_message_bounty`)
+
+For every text message sent in a group, the bot gave the player bounty if the chat was in the **main group**: the group of `MAIN_GROUP_ID` (`is_main_group()`), the one you call the support group, which is also the group of the old Reddit posts. So the group of the bounty was not a setting of its own, and with `MAIN_GROUP_ID` empty nobody was paid.
+
+### 2. What it is now
+
+- A new env **`TEXT_MESSAGE_BOUNTY_GROUP_ID`**, default **`-1003882380501`**. The players get the bounty for their text messages in that group (in any of its topics too) and in no other. Set it to another chat id to change the group. **Empty: no group gets it.** A value that is not a chat id gives it to nobody as well, and does not stop the messages of the groups (that is what a mistake in the secret would have done with `int()`).
+- **`MAIN_GROUP_ID` has nothing to do with the bounty any more.** It stays as it was for everything else (the Reddit posts of the main group, its restricted settings...), but the members of the main group are **not paid for their messages any more**, unless `TEXT_MESSAGE_BOUNTY_GROUP_ID` is set to its id.
+- The amount is still **`MAIN_GROUP_TEXT_MESSAGE_BOUNTY_REWARD`** (default `500000`): I kept its name so that what you have set in the deployment keeps working.
+- The rest of the rule did not change: a text of **more than 3 words** (see below), not a command (`/`, `.` or `!` at the start), not forwarded, not from a bot, not a button, and not for a player that is in Impel Down. `is_main_group()` is still used by the other places that need the main group.
+
+### Files
+
+| File | What |
+|---|---|
+| `resources/Environment.py` | the env `TEXT_MESSAGE_BOUNTY_GROUP_ID` with its default; the comments of it and of the amount |
+| `src/service/group_service.py` | `is_text_message_bounty_group()` |
+| `src/chat/manage_message.py` | `add_text_message_bounty()` asks `is_text_message_bounty_group()` instead of `is_main_group()` |
+| `MIGRATION_NOTES.md` | this section |
+
+### Tested
+
+As in Round 17: the code of the project, only Telegram (and the giving of the bounty) is fake, a throwaway database in memory (SQLite), and **the tests are not in the repository**.
+
+- `test_text_message_bounty` (86 checks) runs the real `add_text_message_bounty()`, and the real `group_service`, with the giving of the bounty replaced by something that writes down who got how much: the default group (general chat and a topic, with the main group empty, another or the same) gets the bounty once and with the amount of its env; the main group, a topic of it and any other group get nothing; the env set to another group, to the main group, with blanks around the id; the amount from its own env; the env empty, only blanks, not a number, a link, a float: nobody gets it and nothing breaks; and the rest of the rule (1, 3 and 4 words, many blanks, an empty text, no text, `/` `.` `!`, forwarded, bot, button, a player in Impel Down for ever, no user, no message).
+- Mutation tests (the code broken on purpose, on a copy): the old way (`is_main_group()`), the function reading `MAIN_GROUP_ID`, a wrong id that raises, `!=` for `==`, only the general chat and not the topics, 3 words enough, 4 words not enough, another default, no default, another name of the env, the amount env not used: **11 changes, 11 caught**. Two more changes do the same as the code (the check of an empty value, which the check of the number does too, and the `strip()`, since `int()` ignores blanks): they are kept because they say what is meant.
+- All the other suites were run again on **Python 3.13 and 3.11.18** with the two GIF suites (3.11): 0 failed. With this round: **2,225 + 131 = 2,356 checks**. The 34 suites of the earlier rounds are still not in the repository and were not run again (last run on `4499ca3`: 34 suites, 4,138 checks, 0 failed).
+- Lint: black wants no new place (it wants one in the line of the support group link, which is in your commit and which I did not touch); pyflakes says nothing about what I changed; the secret scan finds only the public gist id that it always finds.
+
+### What to know
+
+- **Nothing was sent to the real Telegram.** I could not look at the secrets of your deployment either: if there is no `TEXT_MESSAGE_BOUNTY_GROUP_ID` in them, the default `-1003882380501` is used (it is a chat id, not a secret).
+- **You wrote "3 words or more" and "500m". The code says otherwise and I did not change it**: a text needs **more than 3 words** (4 or more; a text of exactly 3 words is not paid, it was so in the first commit of the project), and the default amount is `500000`, not 500 million (a `MAIN_GROUP_TEXT_MESSAGE_BOUNTY_REWARD` in your secrets would make it so). Tell me if you want either of them different.
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order
