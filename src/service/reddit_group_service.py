@@ -77,6 +77,14 @@ PENDING_MINUTES = 10
 REMEMBERED_POSTS = 300
 KEEP_DELETABLE_POSTS_DAYS = 3
 
+# The longest that an admin can keep a post for (/keep 3d), in days. A longer time is refused, and
+# so is one that is so big that it can't be added to a date
+MAX_KEEP_DAYS = 365
+
+# How many of the posts whose time is up (or about to be) are looked at in one look: the rest are
+# done in the next one, a minute later
+MAX_KEEP_ENDS_PER_LOOK = 200
+
 # When the post of a chat can't be sent for a reason that goes away by itself (Telegram or reddit are
 # failing) it is tried again after this many minutes, up to this many times in a row, and then the
 # chat waits for the next time of its schedule
@@ -923,6 +931,9 @@ def remember_post(
         post.source = int(source)
         post.sent_date = now
         post.is_deleted = False
+        # A post that is sent again is a new message: what an admin kept was the one before
+        post.is_kept = False
+        post.keep_until = None
 
         try:
             post.save()
@@ -937,6 +948,8 @@ def remember_post(
             post.source = int(source)
             post.sent_date = now
             post.is_deleted = False
+            post.is_kept = False
+            post.keep_until = None
             post.save()
     except Exception as e:
         logging.error(f"Error saving reddit post {short_link} of a chat: {e}")
@@ -951,7 +964,9 @@ def remember_post(
 def forget_old_posts(group_chat: GroupChat, now: datetime.datetime | None = None) -> None:
     """
     Forget the posts that a chat remembers that are not among the last REMEMBERED_POSTS, unless they
-    can still be deleted and are not older than KEEP_DELETABLE_POSTS_DAYS
+    can still be deleted and are not older than KEEP_DELETABLE_POSTS_DAYS. The posts that an admin
+    kept (see keep_post) are not forgotten while their message is there: one that has a time must
+    still be found when the time is up
     :param group_chat: The chat
     :param now: The time
     :return: None
@@ -983,6 +998,12 @@ def forget_old_posts(group_chat: GroupChat, now: datetime.datetime | None = None
                         GroupChatRedditPost.sent_date
                         < now - datetime.timedelta(days=KEEP_DELETABLE_POSTS_DAYS)
                     )
+                )
+                # (written out: with is_kept empty, NOT (is_kept AND ...) would not be true)
+                & (
+                    (GroupChatRedditPost.is_kept.is_null(True))
+                    | (GroupChatRedditPost.is_kept == False)
+                    | (GroupChatRedditPost.is_deleted == True)
                 )
             )
             .execute()
@@ -1054,7 +1075,8 @@ def select_posts_to_delete(
     """
     Choose which of the posts that were sent to a chat are deleted
     :param posts: The posts of the chat. The ones that have no message, or whose message was
-    deleted, are not looked at
+    deleted, are not looked at, and neither are the ones that an admin kept (see keep_post): they are
+    not deleted by any of the three, and they are not counted among the latest posts either
     :param now: The time
     :param auto_delete_minutes: The posts that are this old (sent this many minutes ago, or before) are
     deleted. None for no limit
@@ -1067,7 +1089,11 @@ def select_posts_to_delete(
     """
 
     live = sorted(
-        (post for post in posts if post.message_id is not None and not post.is_deleted),
+        (
+            post
+            for post in posts
+            if post.message_id is not None and not post.is_deleted and not post.is_kept
+        ),
         key=_get_post_order,
         reverse=True,
     )
@@ -1161,6 +1187,140 @@ def get_settings_that_delete_posts() -> list[GroupChatReddit]:
             & (GroupChat.is_active == True)
             & (Group.is_active == True)
         )
+    )
+
+
+# -------------------------------------------------------------------------------------------------
+# The posts that an admin keeps
+# -------------------------------------------------------------------------------------------------
+
+
+class KeepTimeError(Enum):
+    """Why the time that an admin wrote after /keep is refused"""
+
+    INVALID = 1  # Not a whole number and m, h or d (or a zero)
+    TOO_LONG = 2  # More than MAX_KEEP_DAYS
+
+
+# The time of /keep: a whole number and a unit, minutes (m), hours (h) or days (d), short or long, in
+# capitals or not, with or without a space between them. The digits of any script are numbers (an
+# admin that writes in Persian can write them in Persian)
+_KEEP_TIME_PATTERN = re.compile(
+    r"(\d{1,9})\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)", re.IGNORECASE
+)
+_KEEP_UNITS = {
+    "m": datetime.timedelta(minutes=1),
+    "h": datetime.timedelta(hours=1),
+    "d": datetime.timedelta(days=1),
+}
+
+
+def parse_keep_time(text: str | None) -> datetime.timedelta | KeepTimeError:
+    """
+    Read the time that an admin wrote after /keep: 30m, 1h, 3d (a unit is needed: 30 alone could be
+    anything, and a post that is deleted by mistake is not coming back)
+    :param text: What was written after the command
+    :return: How long, or what is wrong with it
+    """
+
+    match = _KEEP_TIME_PATTERN.fullmatch((text or "").strip())
+    if match is None:
+        return KeepTimeError.INVALID
+
+    amount = int(match.group(1))
+    if amount == 0:
+        return KeepTimeError.INVALID
+
+    duration = _KEEP_UNITS[match.group(2)[0].lower()] * amount
+    if duration > datetime.timedelta(days=MAX_KEEP_DAYS):
+        return KeepTimeError.TOO_LONG
+
+    return duration
+
+
+def get_post_by_message_id(group_chat: GroupChat, message_id: int) -> GroupChatRedditPost | None:
+    """
+    Get the post that a message of a chat is: what an admin replies to with /keep
+    :param group_chat: The chat
+    :param message_id: The id of the message
+    :return: The post. None if the message is not a reddit post that the bot sent to the chat, or if it
+    is gone
+    """
+
+    return GroupChatRedditPost.get_or_none(
+        (GroupChatRedditPost.group_chat == group_chat)
+        & (GroupChatRedditPost.message_id == message_id)
+        & (GroupChatRedditPost.is_deleted == False)
+    )
+
+
+def keep_post(
+    post: GroupChatRedditPost,
+    duration: datetime.timedelta | None,
+    now: datetime.datetime | None = None,
+) -> datetime.datetime | None:
+    """
+    Keep a post, which is what an admin asks for with /keep in reply to it. The auto delete, the keep
+    latest and the delete previous leave it alone. Without a time they leave it alone for good (and so
+    does the bot); with one it is deleted when the time is up, not before and not later, whatever the chat
+    deletes. A post that was kept already gets the new time (or none) instead of the one it had
+    :param post: The post
+    :param duration: For how long, None for good
+    :param now: The time
+    :return: When the post is deleted, None if it is kept for good
+    """
+
+    now = (now or utc_now()).replace(microsecond=0)
+    post.is_kept = True
+    post.keep_until = None if duration is None else now + duration
+    post.save()
+    return post.keep_until
+
+
+def get_kept_posts_due_by(
+    limit: datetime.datetime, max_posts: int = MAX_KEEP_ENDS_PER_LOOK
+) -> list[GroupChatRedditPost]:
+    """
+    Get the kept posts that have a time, and whose time is this one or before it: the ones to be deleted
+    now, and the ones that will be in a moment. Only the posts of the chats that the bot is in (it can't
+    delete in the others)
+    :param limit: The time
+    :param max_posts: How many posts at most
+    :return: The posts, with their chat and group, the first to be deleted first
+    """
+
+    return list(
+        GroupChatRedditPost.select(GroupChatRedditPost, GroupChat, Group)
+        .join(GroupChat)
+        .join(Group)
+        .where(
+            (GroupChatRedditPost.is_kept == True)
+            & (GroupChatRedditPost.keep_until.is_null(False))
+            & (GroupChatRedditPost.keep_until <= limit)
+            & (GroupChatRedditPost.is_deleted == False)
+            & (GroupChatRedditPost.message_id.is_null(False))
+            & (GroupChat.is_active == True)
+            & (Group.is_active == True)
+        )
+        .order_by(GroupChatRedditPost.keep_until, GroupChatRedditPost.id)
+        .limit(max_posts)
+    )
+
+
+def get_post_by_id(post_id: int) -> GroupChatRedditPost | None:
+    """
+    Get a post as it is now, with its chat and group: what it says may have changed since it was found
+    (an admin gave it another time, or kept it for good)
+    :param post_id: The id of the post
+    :return: The post, None if it is gone
+    """
+
+    return (
+        GroupChatRedditPost.select(GroupChatRedditPost, GroupChat, Group)
+        .join(GroupChat)
+        .join(Group)
+        .where(GroupChatRedditPost.id == post_id)
+        .get_or_none()
     )
 
 

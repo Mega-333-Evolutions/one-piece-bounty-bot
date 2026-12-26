@@ -3,7 +3,7 @@ The reddit posts that the bot sends to the groups that turned them on (Reddit, i
 a group: reddit_group_service.py keeps what each chat has set and works out what is next, without
 talking to reddit or to Telegram, and this module is what talks to them).
 
-Timer.REDDIT_GROUP_POSTS calls manage every minute, which starts two pieces of work in the
+Timer.REDDIT_GROUP_POSTS calls manage every minute, which starts three pieces of work in the
 background (a post can take minutes: it may be a video that is downloaded and put together), each
 one only when the one of the minute before is over:
 
@@ -16,7 +16,12 @@ one only when the one of the minute before is over:
   has a post, nothing is sent until the next time. The chats that have the instant posts on get the
   new posts of their subreddits instead, as soon as they are made (_send_instant_posts).
 - The deleting (_run_deleting): the posts of the bot that the chat says are to go (the auto delete
-  time, the capacity, and the previous post when the next one is sent), see _delete_posts.
+  time, the capacity, and the previous post when the next one is sent), see _delete_posts. The posts
+  that an admin kept with /keep are not among them.
+- The keeping (_run_keeping): the posts that an admin kept for a time (/keep 1h, in reply to the post)
+  are deleted when the time is up, in any chat, whatever it deletes. The work finds the posts whose time
+  comes within a minute or so and waits for each one, so that it is deleted at the second that was
+  asked for and not up to a minute later. A post that was kept without a time is not touched.
 
 A post is sent as a rich message (rich_message_utils.py, reddit_post_utils.py): the title, the flair
 of the post as a small button (REDDIT_POST_FLAIR_STYLES), the media (a slideshow when there is more
@@ -62,6 +67,7 @@ the moderators of its subreddit or by reddit), which is not sent to a chat eithe
 """
 
 import asyncio
+import datetime
 import functools
 import logging
 import os
@@ -189,6 +195,15 @@ MAX_RUN_SECONDS = 2 * 60 * 60
 
 # How many posts are deleted from a chat in a run at most (Telegram limits how fast a bot can do it)
 MAX_DELETIONS_PER_CHAT = 25
+
+# The posts that an admin kept for a time are waited for from this many seconds before their time (see
+# _run_keeping). The work is done every minute, so a post is found by one of its runs before its time
+# comes: a bit more than a minute
+KEEP_LOOKAHEAD_SECONDS = 75
+
+# A post that is being waited for is looked at again at least this often (not only when its time comes),
+# so that a time that an admin changes in the meantime is followed without being late
+KEEP_RECHECK_SECONDS = 15
 
 # What the description of a post is cut to if the setting of it is not a number: as long as a
 # message can have it (the rest of the message takes some, see reddit_post_utils.py)
@@ -363,14 +378,16 @@ _reddit_keys_error_logged = False
 async def manage(context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Do what the reddit settings of the chats say is due: send the posts of the chats that are due, and
-    delete the posts that are to be deleted. It is called every minute by its timer, and starts the work
-    in the background (a post can take minutes, and the timer would not be called again for as long),
-    unless the work that it started in the minute before is still going
+    delete the posts that are to be deleted, and the ones that an admin kept for a time when it is up.
+    It is called every minute by its timer, and starts the work in the background (a post can take
+    minutes, and the timer would not be called again for as long), unless the work that it started in
+    the minute before is still going
     :param context: Context of callback
     """
 
     _start_in_background(context, "reddit-group-posts", _run_posts)
     _start_in_background(context, "reddit-group-deleting", _run_deleting)
+    _start_in_background(context, "reddit-group-keeping", _run_keeping)
 
 
 def _start_in_background(
@@ -826,6 +843,126 @@ async def _delete_posts(context: ContextTypes.DEFAULT_TYPE, settings: GroupChatR
         deleted += 1
 
     return deleted
+
+
+# -------------------------------------------------------------------------------------------------
+# The posts that an admin kept for a time
+# -------------------------------------------------------------------------------------------------
+
+# The kept posts that are being waited for (see _run_keeping): the id of the post, and the task that
+# waits for its time and deletes it. A post is here from the run that found it until it is done with
+_keep_tasks: dict[int, asyncio.Task] = {}
+
+
+async def _run_keeping(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Delete the posts that an admin kept for a time (/keep 1h) when the time is up, in any chat, whatever
+    it deletes. The posts whose time comes within KEEP_LOOKAHEAD_SECONDS (and the ones whose time is up
+    already: the bot was not running, or Telegram failed) are waited for each by a task of its own, that
+    deletes the post at its time, so that it is done at the second that was asked for and not up to a
+    minute later. The ones that are not that close are found by a run of a later minute
+    :param context: Context of callback
+    :return: None
+    """
+
+    limit = reddit_group_service.utc_now() + datetime.timedelta(seconds=KEEP_LOOKAHEAD_SECONDS)
+    for post in reddit_group_service.get_kept_posts_due_by(limit):
+        task = _keep_tasks.get(post.id)
+        if task is not None and not task.done():
+            continue
+
+        coroutine = _wait_and_end_keep(context, post.id)
+        try:
+            _keep_tasks[post.id] = context.application.create_task(
+                coroutine, name=f"reddit-group-keep-{post.id}"
+            )
+        except Exception:
+            coroutine.close()
+            raise
+
+
+async def _wait_and_end_keep(context: ContextTypes.DEFAULT_TYPE, post_id: int) -> None:
+    """
+    Wait for the time of a kept post, and delete the post then. The post is read again every
+    KEEP_RECHECK_SECONDS and when the wait is over (an admin can change its time, or keep it for good, or
+    it may have been deleted in another way in the meantime): the one that has another time is waited for
+    until that one, and the one that is not kept for a time any more is left alone
+    :param context: Context of callback
+    :param post_id: The id of the post
+    :return: None
+    """
+
+    try:
+        while True:
+            post = reddit_group_service.get_post_by_id(post_id)
+            if (
+                post is None
+                or not post.is_kept
+                or post.keep_until is None
+                or post.is_deleted
+                or post.message_id is None
+            ):
+                return
+
+            seconds = (post.keep_until - reddit_group_service.utc_now()).total_seconds()
+            if seconds > KEEP_LOOKAHEAD_SECONDS:
+                # Its time was moved far away: a run of a later minute waits for it
+                return
+
+            if seconds > 0:
+                await asyncio.sleep(min(seconds, KEEP_RECHECK_SECONDS))
+                continue
+
+            await _end_keep_safely(context, post)
+            return
+    finally:
+        _keep_tasks.pop(post_id, None)
+
+
+async def _end_keep_safely(context: ContextTypes.DEFAULT_TYPE, post: GroupChatRedditPost) -> None:
+    """
+    Delete a kept post whose time is up (see _end_keep), and log what goes wrong: the next run tries
+    again with the post if it is not deleted
+    :param context: Context of callback
+    :param post: The post, with its chat and group
+    :return: None
+    """
+
+    try:
+        await _end_keep(context, post)
+    except Exception as e:
+        logging.error(
+            f"Error deleting the reddit post {post.id} of chat {post.group_chat_id} that was kept for a"
+            f" time: {e}",
+            exc_info=True,
+        )
+
+
+async def _end_keep(context: ContextTypes.DEFAULT_TYPE, post: GroupChatRedditPost) -> None:
+    """
+    Delete a kept post whose time is up. A post that Telegram does not let the bot delete (the bot can't
+    delete in the chat any more, or the message is older than what Telegram lets a bot delete) is given
+    up on, and one that fails because Telegram or the network are failing is tried again in the next run
+    :param context: Context of callback
+    :param post: The post, with its chat and group
+    :return: None
+    """
+
+    chat_id = int(post.group_chat.group.tg_group_id)
+    try:
+        await context.bot.delete_message(chat_id, post.message_id)
+    except (RetryAfter, TimedOut, NetworkError) as e:
+        logging.warning(
+            f"Telegram failed to delete a reddit post of chat {chat_id} that was kept for a time: {e}"
+        )
+        return
+    except TelegramError as e:
+        logging.info(
+            f"Telegram does not let the bot delete a reddit post of chat {chat_id} that was kept for"
+            f" a time: {e}"
+        )
+
+    reddit_group_service.mark_post_deleted(post)
 
 
 # -------------------------------------------------------------------------------------------------

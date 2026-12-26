@@ -479,6 +479,18 @@ GRP_SETTINGS = Command(
 )
 COMMANDS.append(GRP_SETTINGS)
 
+# An admin of the chat keeps a Reddit post that the bot sent: /keep (for good) or /keep 1h (for a
+# time), in reply to the post. The bot answers a member that is not an admin with the usual error
+GRP_REDDIT_KEEP = Command(
+    CommandName.KEEP,
+    Screen.GRP_REDDIT_KEEP,
+    only_in_reply=True,
+    only_by_chat_admin=True,
+    allow_while_arrested=True,
+    allow_reply_to_bot=True,
+)
+COMMANDS.append(GRP_REDDIT_KEEP)
+
 GRP_SETTINGS_FEATURES = Command(
     CommandName.EMPTY,
     Screen.GRP_SETTINGS_FEATURES,

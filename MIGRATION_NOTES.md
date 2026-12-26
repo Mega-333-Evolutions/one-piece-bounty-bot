@@ -4930,7 +4930,7 @@ What you asked (Dec 13, one message), in its order:
 | **Delete previous** (off by default) | only the latest of them is kept: when the bot sends a new post, the one before it is deleted | only the posts that the bot chose (schedule and instant posts; I read "sent with intervals" as "chosen by the bot"), **not the ones of links** |
 | **Keep latest** (2 ... 20, off by default; `capacity` in the code) | only the latest N posts are kept, the older ones are deleted | **all** the posts of the bot in the chat |
 
-- They all work together, and a post is deleted when **any** of them says so. A setting that is turned on later is applied to the posts that are already there (Keep latest 5 with 12 posts in the chat: the 7 older ones are deleted; at most 25 deletions for a chat in a run, the rest in the next run).
+- They all work together, and a post is deleted when **any** of them says so. A setting that is turned on later is applied to the posts that are already there (Keep latest 5 with 12 posts in the chat: the 7 older ones are deleted; at most 25 deletions for a chat in a run, the rest in the next run). Since Dec 26 an admin can take a post out of all three with `/keep` in reply to it (see Round 21).
 - **The 48 hours of Telegram.** A bot can't delete a message that is older than 48 hours, so 48h is done at **47 h 50 min** (`MAX_AUTO_DELETE_MINUTES`), and a post that can't be deleted any more (too old, or the message is already gone) is given up on and not tried again.
 - The bot deletes its own messages, so none of these needs a right. The memory of a chat keeps the row of a deleted post, so it is not sent again.
 
@@ -5161,6 +5161,84 @@ As in Round 17: the code of the project, only Telegram is fake, a throwaway data
 - **Nothing was sent to the real Telegram.** The buttons are the ones that the code builds (I printed them in both languages); I did not see them in your app.
 - **The new column on your real database.** I could only try it on SQLite. On MySQL/TiDB and PostgreSQL it is the same call (`add_column` of an empty-able number) that the project already uses for its other columns, but if it fails there, the Reddit settings fail with it (see 3).
 - **How many chats have 2h** (see 1).
+
+## Round 21 (Dec 24 to Dec 26): `/keep` — an admin keeps a Reddit post that the bot sent, for good or for a time
+
+This round is pushed straight to `main`, as one commit on top of `c877389` (the One Piece Deluxe logo removal). The files that it changes are in **Files**.
+
+What you asked (Dec 24): when a group has the auto delete, "Keep latest" (what was called capacity) or "Delete previous" on for Reddit, an admin replies to a Reddit post that the bot sent with `/keep`, and that post becomes an exception from the deletion. The admin can also write a time (`/keep 1h`): the post stays for that time **no matter which deletion feature is on**, and is deleted after exactly that time. Minutes and days too (`1m`, `3d`). Only the admins of the chat can use it.
+
+### 1. What the admins write
+
+| In reply to a Reddit post of the bot | What happens |
+|---|---|
+| `/keep` | The post is kept **for good**: the auto delete, Keep latest and Delete previous never delete it, and nothing else of the bot does. The bot answers "Kept. I won't delete this post, whatever the Reddit settings say." |
+| `/keep 30m`, `/keep 1h`, `/keep 3d` | The post is kept for that time and **deleted by the bot when the time is up**, at that second, whatever the chat deletes (also when the chat has no deletion on at all: "deletes it after exactly 1h"). The bot answers "Kept for *1h*. I'll delete this post then, whatever the Reddit settings say." The time is shown in days when it is whole days, in hours when it is whole hours, in minutes otherwise. |
+
+- **What counts as a time:** a whole number and a unit. Minutes: `m`, `min`, `mins`, `minute`, `minutes`. Hours: `h`, `hr`, `hrs`, `hour`, `hours`. Days: `d`, `day`, `days`. Capitals and a space between the number and the unit do not matter (`/Keep 1H`, `/keep 2 hours`), and the digits of any script are numbers (`/keep ۲h` works for an admin that writes in Persian). The unit words are the Latin ones (`m`, `h`, `d`) in both languages; the answers of the bot are in the language of the chat.
+- **No unit is refused** (`/keep 30`): it could be minutes or hours, and a post that is deleted by mistake does not come back. The same for `0`, a fraction (`1.5h`), a negative number, and anything else that is not a number and a unit: "I didn't understand that time. Write a number and then m for minutes, h for hours or d for days." with three examples, and "Without a time, the post is kept for good."
+- **The longest is 365 days** (`/keep 366d` gets "That's too long. I can keep a post for 365 days at most."). The shortest is 1 minute.
+- **`/keep` again on a post that is kept already replaces what it had**: kept for 3 days, then `/keep 1h`: it goes in one hour (counted from the second command). Kept for 1 hour, then `/keep`: it is kept for good. There is **no command to undo it** (`/unkeep`); it was not asked for. A post that is kept can't be put back under the rules: `/keep 1m` deletes it in a minute.
+- **Who:** only the admins of the chat. A member gets the error that every admin-only command has ("This command can only be used by a chat admin"). An admin who is **anonymous** (Remain Anonymous) gets the message that the bot gives to every command of an anonymous admin (turn Remain Anonymous off), because Telegram does not tell the bot which admin it is; this is how it was for every command of the groups, and I did not try it again in this round. `/keep` is a command of **groups** only: in a private chat it is not a command, and the bot treats it like any other text that is not one.
+- **A reply to something that is not a Reddit post of the bot** (a message of a member, another message of the bot, a post that was deleted already): "Use `/keep` in reply to a Reddit post that I sent." A `/keep` that is not a reply to any message gets the error of the other commands that need a reply ("This command can only be used in a reply to a message"). `/keep@botname 1h` is understood like the other commands with the name of the bot.
+- All the answers have the Delete button, like the other replies of the bot in a group.
+
+### 2. What a kept post does to the three rules
+
+- **Auto delete:** the post is not deleted when its time (3h, 24h...) comes.
+- **Keep latest (N):** **a kept post is not one of the N.** With Keep latest 5 and one kept post, the 5 latest posts that are not kept stay, and the kept one stays too (6 posts). It was this or deleting a newer post just because an older one is kept; this way the rule deletes *less*, never more.
+- **Delete previous:** the kept post is not "the previous post". The latest post that is not kept stays, the older ones that are not kept go, and the kept one is left alone. Post 1 kept, post 2 sent: nothing is deleted; post 3 sent: post 2 goes and post 1 stays.
+- What was kept is written on the post, not in the settings of the chat: turning a rule off or on, or changing its time, does not change it.
+- **A kept post that has a time is deleted by the bot at that time**, whatever the chat has set. The admins can still delete it by hand before: when the time is up Telegram says that the message is gone, and the bot marks the post as deleted and does not try again.
+- **A Reddit post that is sent again to the same chat is a new message**: the bot has one row for each Reddit post of a chat, and it is for the new message, so what was kept (the old message) is reset. The old message is not followed any more, which is how it is for the other rules too.
+
+### 3. The deletion at the time
+
+- A third job, `reddit-group-keeping`, starts every minute with the two that were there (`reddit-group-posts`, `reddit-group-deleting`). It finds the kept posts whose time comes within 75 seconds, and starts **a task for each one that waits for its time and deletes the post at that second**, so it is not up to a minute late (the other jobs work by the minute). The task looks at the post again every 15 seconds and when the wait is over: if the admin gave it another time in the meantime it follows the new time, and if the admin kept it for good, or it was deleted in another way, it does nothing.
+- **If the bot was off** (or Telegram failed) when the time came, the post is deleted at the first minute after it is back.
+- **Telegram failing** (`RetryAfter`, a timeout, a network error): the post is tried again by the next run, a minute later. A refusal (the bot is not an admin of the chat any more or has no right to delete, the message is already gone) is given up on: the post is marked as deleted and is not tried again (it is logged at the `info` level, "Telegram does not let the bot delete a reddit post of chat ... that was kept for a time").
+- **At most 200 posts** are looked at in one run (`MAX_KEEP_ENDS_PER_LOOK`); the rest are done by the next one, a minute later.
+- **The 48 hours.** The Telegram documentation of `deleteMessage` (https://core.telegram.org/bots/api#deletemessage) says that "a message can only be deleted if it was sent less than 48 hours ago" and, in the same page, that "if the bot is an administrator of a group, it can delete any message there". I could not try it on the real Telegram. So `/keep 3d` (or any time that ends more than 48 hours after the post was sent) is deleted at the end **if Telegram lets the bot do it** (the bot should be an admin of the group with the right to delete messages); if it refuses, the post stays in the chat and the bot stops trying. Times up to 48 hours are not affected.
+
+### 4. The new columns
+
+**`group_chat_reddit_post.is_kept`** (a flag that may be empty; empty is "not kept") and **`group_chat_reddit_post.keep_until`** (a date and time that may be empty: empty with `is_kept` on is "for good"), and an index on `keep_until` (not unique: two posts can end at the same second). **The bot adds them by itself when it starts**, written like the columns that were added later before (a `try` after `create_table()`; the second start gets "the column is there already" and goes on).
+
+- No row is touched: every post that is there has both columns empty, so nothing is kept after the deploy.
+- **Both columns may be empty on purpose** so that going back to the old code later is safe: the old code does not know them, and on PostgreSQL a column that is not empty-able and has no default would make every post it saves fail. This was tried (see Tested).
+- The posts that are kept are **never forgotten** by the cleaning of the old posts (the bot remembers the last 300 posts of a chat, and the deletable ones of the last 3 days) while their message is there: a post that is kept for 365 days has to be found when its time is up.
+- If the columns could not be added, every query on the Reddit posts would fail. If the Reddit posts stop after the deploy, look at the log of the first start.
+
+### Files
+
+| File | What |
+|---|---|
+| `src/chat/group/screens/screen_reddit_keep.py` | new: the screen of `/keep` (reads the time from the message, finds the post, keeps it, answers) |
+| `src/service/reddit_group_service.py` | `parse_keep_time()`, `keep_post()`, `get_post_by_message_id()`, `get_kept_posts_due_by()`, `get_post_by_id()`; the three rules and the cleaning leave the kept posts alone; `remember_post()` resets what was kept |
+| `src/service/reddit_service.py` | the job `reddit-group-keeping` (`_run_keeping`) and its tasks that delete a post at its time (`_wait_and_end_keep`, `_end_keep`) |
+| `src/model/GroupChatRedditPost.py` | the columns `is_kept` and `keep_until`, the index, and the code that adds them to a table that is there already |
+| `src/model/enums/Command.py`, `CommandName.py`, `Screen.py` | the command `/keep` (only in reply, only chat admins, also in reply to a message of the bot, also for an admin that is arrested in the game) and its screen `G37` |
+| `src/chat/group/group_chat_manager.py` | the screen is managed |
+| `resources/phrases_en.py`, `resources/phrases_fa.py` | the answers (English and Persian) |
+| `MIGRATION_NOTES.md` | this section |
+
+### Tested
+
+As before: the code of the project, only Telegram is fake, and **the tests are not in the repository**.
+
+- `test_reddit_keep` (855 checks, new): the time that is written (every unit in short and long form, capitals, spaces, Persian digits, zero, a negative number, fractions, no unit, junk, 365d and 366d, a number with too many digits, and 3,000 random texts that must never raise); keeping and finding a post (of another chat, deleted); the three rules with kept posts (also when the flag is empty in the database); the posts that are sent again, and the cleaning of the old ones (also the race of two sends of one post); the kept posts that are due; **the deletion at the exact second for 16 times from 1 minute to 365 days, each started at a different second, with a fake clock that jumps from one wake-up of the bot to the next: not one second early, not one late**; several posts and chats; a kept post that is safe from all three rules while it waits; a time that is changed while the task waits (longer, for good, shorter, far away); a post that is gone or not kept while it waits; a task that was cancelled before it began and is still in the list; the restart; every failure of Telegram (retried or given up); no task that can be made; the limit of 200; the jobs started by the minute; the screen in English and Persian (no reply, a message that is not a post, a deleted post, every kind of bad time, the answers, the name of the bot after the command); the command through the real checks of the bot (an admin in reply to a message of the bot or of a person, a member, a message that is not a reply, an admin and a member that are arrested in the game, in Persian too) and in the dispatcher (it gets to its screen, it is not a command of the private chat); the texts, as Telegram HTML and with the half-spaces of the Persian text.
+- `test_reddit_keep_migration` (119 checks, new: 60 on SQLite and 59 on PostgreSQL): **the database of the code before** (`c877389`) is made by that code, then started with the new code, three times (every restart of the bot): the two columns and the index are added once, are empty-able, are a flag and a date and time, the index is not unique, every old row is kept as it was (not kept), the old code can still save and update posts on the migrated database, and the new code runs again after that; and a new database. On SQLite and on **PostgreSQL 16.15** (a real server in the sandbox).
+- `test_reddit_scheduler` (the third job: three jobs are started now) and `test_reddit_screens` (the phrases) were changed for the new code; the other suites did not change.
+- **13 suites with 3,655 checks and the import of the whole project, on each of Python 3.13 and 3.11.18: 0 failed.** The Reddit suites (rules, scheduler, links, screens, `/keep` and its migration) also on the real PostgreSQL 16.15: 3,256 checks, 0 failed. The suites of the rounds before 17 are still not in the repository and were not run again.
+- Mutation tests (the code broken on purpose, one change at a time, on a copy): **102 changes of the `/keep` code, all caught** (and 2 more that change nothing that can be seen): the time (zero, the limit, every unit, capitals, spaces, digits), what is kept and how it is found, the due query (each of its conditions, the order, the limit), the three rules, the reset of a post that is sent again, the cleaning, the job and its tasks (the look ahead, the wait, every check of a post that changed, each failure of Telegram, the list of tasks, the coroutine of a task that can't be made), the screen, the flags of the command, its place in the dispatcher, the texts, and the columns (empty-able, default, type, index, unique). **Seven were not caught the first time** and each got a check: a task that was cancelled before it began, a row that is not kept but still has a time, a coroutine of a task that could not be made (left open), and for the columns: not empty-able on a new database, an index that is unique, a default that is on, a time that is a text. The 2 that change nothing that can be seen are the `is_null` filter of a time that is compared with a date anyway, and `parts[-1]` for `parts[1]` on a list of two.
+- Lint: black wants no new place; pyflakes says nothing new (the names that come from `from peewee import *`, and the f-strings of the phrases that were there); the secret scan finds only what it found before (in this file: an example value near the top, and an example database address with a placeholder instead of the password, and the lines of earlier rounds that talk about them).
+
+### What I could not verify
+
+- **Nothing was sent to the real Telegram.** The answers are the ones that the code builds (I printed them in both languages and as Telegram HTML); I did not see them in your app, and I could not try the command as an admin of a real group.
+- **The 48 hours** (see 3): whether Telegram lets the bot delete a post that is older than that.
+- **The new columns on your real database** (Supabase, PostgreSQL). I tried the same code on SQLite and on a real PostgreSQL 16, with the database of the code before; it is the same `add_column` call that the project uses for its other columns, but if it fails on yours, the Reddit posts fail with it (see 4).
+- **The Hugging Face Space:** I can see the result of the workflow after the push, not what runs inside the Space.
 
 ## Known limitations / things worth knowing
 

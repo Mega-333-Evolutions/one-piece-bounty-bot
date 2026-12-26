@@ -23,6 +23,7 @@ class CommandName(StrEnum):
     DEVIL_FRUIT_SELL = "dfsell"
     PLUNDER = "steal"
     SETTINGS = "settings"
+    KEEP = "keep"
     DAILY_REWARD = "reward"
     ADD_BOUNTY = "add"
     TAKE_BOUNTY = "take"

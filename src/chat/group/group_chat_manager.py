@@ -36,6 +36,7 @@ from src.chat.group.screens.screen_prediction_bet_remove import (
 from src.chat.group.screens.screen_prediction_bet_status import (
     manage as manage_screen_prediction_bet_status,
 )
+from src.chat.group.screens.screen_reddit_keep import manage as manage_screen_reddit_keep
 from src.chat.group.screens.screen_settings import manage as manage_screen_settings
 from src.chat.group.screens.screen_settings_auto_delete import (
     manage as manage_screen_settings_auto_delete,
@@ -291,6 +292,9 @@ async def dispatch_screens(
             await manage_screen_settings_reddit(
                 update, context, inbound_keyboard, group_chat, command.screen
             )
+
+        case Screen.GRP_REDDIT_KEEP:  # Keep a Reddit post that I sent
+            await manage_screen_reddit_keep(update, context, group_chat)
 
         case _:  # Unknown screen
             if update.callback_query is not None:

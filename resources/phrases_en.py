@@ -2607,3 +2607,26 @@ GRP_TXT_REDDIT_CAPACITY = (
     "*Keep latest*\n\nHow many of my latest Reddit posts to keep. The older ones are deleted."
     "\n\nCurrent setting: *{}*"
 )
+
+# Keep a Reddit post that I sent (an admin replies to the post with the command)
+GRP_REDDIT_DAYS = "{}d"
+GRP_REDDIT_KEEP_NOT_A_POST = (
+    f"{Emoji.WARNING} Use {CommandName.KEEP.get_formatted()} in reply to a Reddit post"
+    " that I sent."
+)
+GRP_REDDIT_KEEP_INVALID_TIME = (
+    f"{Emoji.WARNING} I didn't understand that time. Write a number and then m for minutes, h for"
+    " hours or d for days.\n\n"
+    f"Examples: `{CommandName.KEEP.get_non_formatted()} 30m`,"
+    f" `{CommandName.KEEP.get_non_formatted()} 2h`, `{CommandName.KEEP.get_non_formatted()} 3d`"
+    "\n\nWithout a time, the post is kept for good."
+)
+GRP_REDDIT_KEEP_TOO_LONG = (
+    f"{Emoji.WARNING} " "That's too long. I can keep a post for {} days at most."
+)
+GRP_REDDIT_KEEP_FOREVER = (
+    f"{Emoji.PIN} Kept. I won't delete this post, whatever the Reddit settings say."
+)
+GRP_REDDIT_KEEP_TIMED = (
+    f"{Emoji.PIN} " "Kept for *{}*. I'll delete this post then, whatever the Reddit settings say."
+)

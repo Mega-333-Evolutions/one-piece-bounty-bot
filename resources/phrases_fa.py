@@ -2607,3 +2607,28 @@ GRP_TXT_REDDIT_CAPACITY = (
     "*حفظ آخرین‌ها*\n\nچند تا از آخرین پست‌های ردیت من نگه داشته شود؟ پست‌های قدیمی‌تر حذف می‌شوند."
     "\n\nتنظیم فعلی: *{}*"
 )
+
+# نگه داشتن یک پست ردیت که فرستاده‌ام (ادمین با این دستور به پست پاسخ می‌دهد)
+GRP_REDDIT_DAYS = "{} روز"
+GRP_REDDIT_KEEP_NOT_A_POST = (
+    f"{Emoji.WARNING} دستور {CommandName.KEEP.get_formatted()} را در پاسخ به یک پست ردیت که من"
+    " فرستاده‌ام بفرستید."
+)
+GRP_REDDIT_KEEP_INVALID_TIME = (
+    f"{Emoji.WARNING} این زمان را متوجه نشدم. یک عدد بنویسید و بعد از آن m برای دقیقه، h برای"
+    " ساعت یا d برای روز.\n\n"
+    f"مثال: `{CommandName.KEEP.get_non_formatted()} 30m`،"
+    f" `{CommandName.KEEP.get_non_formatted()} 2h`، `{CommandName.KEEP.get_non_formatted()} 3d`"
+    "\n\nبدون زمان، پست برای همیشه نگه داشته می‌شود."
+)
+GRP_REDDIT_KEEP_TOO_LONG = (
+    f"{Emoji.WARNING} " "این زمان خیلی زیاد است. حداکثر تا {} روز می‌توانم یک پست را نگه دارم."
+)
+GRP_REDDIT_KEEP_FOREVER = (
+    f"{Emoji.PIN} نگه داشته شد. این پست را حذف نمی‌کنم، تنظیمات ردیت هر چه باشد."
+)
+GRP_REDDIT_KEEP_TIMED = (
+    f"{Emoji.PIN} "
+    "این پست به مدت *{}* نگه داشته می‌شود و بعد از آن حذفش می‌کنم، تنظیمات ردیت"
+    " هر چه باشد."
+)
