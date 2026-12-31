@@ -1010,6 +1010,12 @@ CREW_MAX_CHEST_AMOUNT_RESET = Environment(
 CREW_MAINTAIN_MIN_LATEST_LEADERBOARD_APPEARANCE = Environment(
     "CREW_MAINTAIN_MIN_LATEST_LEADERBOARD_APPEARANCE", default_value="4"
 )
+# How many days a new Crew is safe from the rule above: until that many days have passed since the
+# Crew was created, it is not disbanded and its Captain gets no warning, whatever the leaderboards
+# say. Default: 28 (4 weeks)
+CREW_MAINTAIN_GRACE_PERIOD_DAYS = Environment(
+    "CREW_MAINTAIN_GRACE_PERIOD_DAYS", default_value="28"
+)
 
 # After long in minutes before a Davy Back Fight request expire. Default: 15 minutes
 DAVY_BACK_FIGHT_REQUEST_EXPIRATION_TIME = Environment(

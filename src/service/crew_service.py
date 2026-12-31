@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from src.tg_compat.ext import ContextTypes
 
@@ -306,6 +306,9 @@ def get_inactive_captains(latest_leaderboard_appearance: int) -> list[User]:
     Crew, or was promoted to Captain, after the oldest of those N leaderboards could not have
     appeared in all of them, so is not inactive yet.
 
+    A Crew that was created less than CREW_MAINTAIN_GRACE_PERIOD_DAYS days ago (4 weeks) is never
+    included, so it is neither disbanded nor is its Captain warned until that time has passed
+
     Not included, as with the Devil Fruit revocation: admins, users exempted from the global
     leaderboard requirements and active Warlords and Legendary Pirates
 
@@ -342,11 +345,21 @@ def get_inactive_captains(latest_leaderboard_appearance: int) -> list[User]:
 
     appeared_user_ids: list[int] = list({lu.user_id for lu in leaderboard_users})
 
+    # The Crews that are old enough to be disbanded. A Crew that was created less than
+    # CREW_MAINTAIN_GRACE_PERIOD_DAYS days ago is protected: its Captain had no time to appear in
+    # the leaderboards, so the Crew is not disbanded and the Captain is not warned. (The date of
+    # the Crew is the one of the day it was created. Local time, as the other dates here)
+    grace_period_end_cutoff: datetime = datetime.now() - timedelta(
+        days=Env.CREW_MAINTAIN_GRACE_PERIOD_DAYS.get_int()
+    )
+    old_enough_crew_ids = Crew.select(Crew.id).where(Crew.date <= grace_period_end_cutoff)
+
     # Captains that have not appeared. Admins, users exempted from the global leaderboard
     # requirements, Legendary Pirates and Warlords are never inactive
     captains: list[User] = list(
         User.select().where(
             (User.crew_role == CrewRole.CAPTAIN)
+            & (User.crew.in_(old_enough_crew_ids))
             & (User.is_admin == False)
             & (User.is_exempt_from_global_leaderboard_requirements == False)
             & (User.id.not_in(LegendaryPirate.get_active_user_ids()))
