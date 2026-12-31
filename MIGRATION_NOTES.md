@@ -5240,6 +5240,75 @@ As before: the code of the project, only Telegram is fake, and **the tests are n
 - **The new columns on your real database** (Supabase, PostgreSQL). I tried the same code on SQLite and on a real PostgreSQL 16, with the database of the code before; it is the same `add_column` call that the project uses for its other columns, but if it fails on yours, the Reddit posts fail with it (see 4).
 - **The Hugging Face Space:** I can see the result of the workflow after the push, not what runs inside the Space.
 
+## Round 22 (Dec 28 to Dec 31): new Doc Q and Who's Who pictures, an admin who is a prisoner can use the settings of the group, a Crew younger than 4 weeks is safe
+
+### 1. The Doc Q and Who's Who pictures (`assets/images/saved_media/docq.jpg`, `game_whos_who.jpg`)
+
+Both were made from the pictures that the owner sent, sent to him as files and approved by him on Dec 30 before they were committed.
+`docq.jpg` is the real Doc Q and Stronger art (the owner's clean picture, cut out and put back on the same pirate-island background,
+the background itself was not touched) with the title DOC Q in the upper left corner, clear of the character. `game_whos_who.jpg` is
+the blurred Who's Who figure with the title WHO'S WHO. The bot keeps the `file_id` of a saved picture in memory, so the new pictures
+are used from the first start after the deploy.
+
+### 2. An admin who is a prisoner could not use Features in `/settings`
+
+- **What happened.** In a group where he is an admin, a user who is arrested (a prisoner) could open `/settings`, but pressing
+  Features answered "This command is not available while you are arrested".
+- **Cause.** The command of a button is found by its screen (`get_by_screen` in `src/model/enums/Command.py`). `GRP_SETTINGS_FEATURES`
+  is defined with `allow_while_arrested=True` and `only_by_chat_admin=True`, but the line after it added `GRP_SETTINGS` to the list a
+  second time instead of it (a typo). With no command for the screen, `manage_message.py` falls back to a default command, and the
+  default does not allow an arrested user. The Auto delete (G27) and Language (G29) screens had no command at all, so a prisoner who
+  is an admin was stopped on them in the same way.
+- **Fix.** `GRP_SETTINGS_FEATURES` is now the one added to the list, and Auto delete and Language have their own commands, the same
+  as the Reddit screens of the settings have: allowed while arrested, only for an admin of the chat, the button press answered, no
+  message to the chat. Now every button of `/settings` works for an admin of the chat whether he is a prisoner or not. A user who is
+  not an admin of the chat is stopped because he is not an admin (before, a prisoner who was not an admin was told that he is a
+  prisoner). The buttons of `/settings` were already limited to the admin who opened it.
+- **Tested** (`test_settings_admin_prisoner.py`, the real `validate()` and the real command list): every screen of `/settings` (11
+  screens: the main one, Features, Auto delete, Language and the 7 of Reddit) for an admin who is a prisoner, an admin who is free,
+  a prisoner who is not an admin and a free member who is not an admin: 65 checks. On the code before, the admin who is a prisoner
+  is stopped on Features, Auto delete and Language (the 3 screens that were missing).
+
+### 3. A Crew that is younger than 4 weeks is not disbanded and its Captain is not warned
+
+- **Asked.** A Crew that was created less than 4 weeks ago must not be revoked, and its Captain must not get the revoke warning
+  message, until 4 weeks have passed since the Crew was created.
+- **What the code did.** `get_inactive_captains(n)` in `crew_service.py` gives the Captains who did not appear in the latest `n` global
+  leaderboards, for the disbanding (`n` = `CREW_MAINTAIN_MIN_LATEST_LEADERBOARD_APPEARANCE`, 4) and for the warning (`n - 1`, 3). A
+  new Crew was only protected by the rule "the Captain became Captain after the oldest of those leaderboards". The leaderboards are
+  weekly, so that protects a new Crew for 3 to 4 weeks against the disbanding and for 2 to 3 weeks against the warning (depends on
+  the day), not for 4 weeks.
+- **Fix.** New env `CREW_MAINTAIN_GRACE_PERIOD_DAYS` (default 28). `get_inactive_captains` only looks at the Crews with
+  `Crew.date <= now - 28 days` (`Crew.date` is the day the Crew was created), so the disbanding and the warning both skip a younger
+  Crew. The rule that was there stays as it was, on top of this one. A Crew that is exactly 28 days old is not protected any more.
+  With the env at 0 the behaviour is the one before this change.
+- **Consequences.** (a) After the 4 weeks the normal rule applies at once: a Captain who did not appear in any leaderboard since he
+  created the Crew can be disbanded at the first run after the 4 weeks without having had a warning first, because no warning is sent
+  during the 4 weeks (the warning goes out in the run before the disbanding, and that run is still inside the 4 weeks). (b) A Crew
+  that was disbanded before is not brought back and a warning that was sent is not taken back.
+- **Tested** (`test_crew_grace_period.py`, real tables, a clock that stands still, the notification is a recorder): Crews created
+  10, 21, 25, 27.75 days, 28 days less a minute (all protected), 28 days and a minute, 40 days (disbanded and told), a Crew of 40 days
+  whose Captain was promoted 5 days ago, whose Captain appeared, an admin and an exempt Captain (kept as before); the whole job
+  (`manage_inactive_crews`: who is disbanded, who is told, who is warned); a week later (the Crews of 25 and 21 days are not
+  protected any more, the one of 10 days still is); the env at 0 and at 42: 52 checks. On the code before, the Crews of 21, 25, 27.75
+  and 27.99 days are disbanded or warned (the test fails).
+
+### Files
+
+| File | Change |
+|---|---|
+| `assets/images/saved_media/docq.jpg`, `game_whos_who.jpg` | the approved pictures |
+| `src/model/enums/Command.py` | `GRP_SETTINGS_FEATURES` in the list (typo), commands for Auto delete and Language |
+| `resources/Environment.py` | `CREW_MAINTAIN_GRACE_PERIOD_DAYS` (28) |
+| `src/service/crew_service.py` | `get_inactive_captains` skips Crews younger than the grace period |
+
+### Tested
+
+- The 13 suites of the rounds before and the 2 new ones, on Python 3.13 and 3.11: all pass (smoke import included). The 2 new ones also
+  on a real PostgreSQL 16.15.
+- Not tested: nothing was sent to the real Telegram from here, so the Features button was not pressed by a real prisoner who is an
+  admin. The deploy result is the only thing visible of the Hugging Face Space.
+
 ## Known limitations / things worth knowing
 
 A few places where Telethon's model doesn't map 1:1 onto Bot API's, in order
