@@ -5240,7 +5240,7 @@ As before: the code of the project, only Telegram is fake, and **the tests are n
 - **The new columns on your real database** (Supabase, PostgreSQL). I tried the same code on SQLite and on a real PostgreSQL 16, with the database of the code before; it is the same `add_column` call that the project uses for its other columns, but if it fails on yours, the Reddit posts fail with it (see 4).
 - **The Hugging Face Space:** I can see the result of the workflow after the push, not what runs inside the Space.
 
-## Round 22 (Dec 28 to Dec 31): new Doc Q and Who's Who pictures, an admin who is a prisoner can use the settings of the group, a Crew younger than 4 weeks is safe
+## Round 22 (Dec 28 to Dec 31): new Doc Q and Who's Who pictures, an admin who is a prisoner can use the settings of the group, a Crew younger than 4 weeks is safe, the whole Egghead picture in the link preview
 
 ### 1. The Doc Q and Who's Who pictures (`assets/images/saved_media/docq.jpg`, `game_whos_who.jpg`)
 
@@ -5293,19 +5293,42 @@ are used from the first start after the deploy.
   protected any more, the one of 10 days still is); the env at 0 and at 42: 52 checks. On the code before, the Crews of 21, 25, 27.75
   and 27.99 days are disbanded or warned (the test fails).
 
+### 4. The Egghead picture was cropped in the link preview
+
+- **What happened.** The message of `/reward` that says "You are now in Egghead" shows the picture of the place as a link preview (the
+  message has an invisible link, `get_image_preview(location.image_url)`). The picture of Egghead was the picture of the wiki, 228 x
+  250 px (taller than wide). Telegram crops a picture that is taller than about 1.27 : 1 in a link preview (the card is about
+  745 x 585 px), so the top and the bottom of Egghead were cut off. The other places use wide pictures, so they were not cut.
+- **Fix.** New file `assets/images/locations/egghead.jpg`: 1200 x 800 px (3 : 2). It is the whole picture that the owner sent, enlarged
+  2 times and sharpened a little, in the middle of a wider canvas whose two sides are the picture itself, mirrored and blurred, so
+  that nothing of Egghead is cut and there are no black bars. The owner saw the picture and approved it on Dec 31 before it was
+  committed. `LOCATION_EGGHEAD_IMAGE_URL` now points at that file in this repository, through GitHub
+  (`https://raw.githubusercontent.com/Mega-333-Evolutions/one-piece-bounty-bot/main/assets/images/locations/egghead.jpg?v=1`),
+  not at the wiki. If the file is changed some day, the number after `?v=` must be changed too (Telegram keeps the pictures of the
+  links it has fetched).
+- **Things to know.** (a) Only the NEW messages of `/reward` show the new preview; a message that was sent before keeps what it has.
+  (b) If `LOCATION_EGGHEAD_IMAGE_URL` was set in the settings of the Space, that value wins over the new default: remove it (or
+  put the new link) to get the new picture. (c) The Imgur pictures of the other places were not touched; they are wide pictures.
+  (d) The picture is served by GitHub, so the repository has to stay public for the link to work.
+- **Tested** (`test_location_preview_image.py`): the url is a raw GitHub url of this repository with a number version, the path is
+  a file of the repository that exists, is a real JPEG, is not ignored by git, is 1.3 to 2.0 times wider than tall and under 5 MB,
+  no place uses the old wiki url any more, the invisible link of the notification carries the url, an env override still wins: 18
+  checks (fails on the code before).
+
 ### Files
 
 | File | Change |
 |---|---|
 | `assets/images/saved_media/docq.jpg`, `game_whos_who.jpg` | the approved pictures |
 | `src/model/enums/Command.py` | `GRP_SETTINGS_FEATURES` in the list (typo), commands for Auto delete and Language |
-| `resources/Environment.py` | `CREW_MAINTAIN_GRACE_PERIOD_DAYS` (28) |
+| `resources/Environment.py` | `CREW_MAINTAIN_GRACE_PERIOD_DAYS` (28); `LOCATION_EGGHEAD_IMAGE_URL` points at the new file |
 | `src/service/crew_service.py` | `get_inactive_captains` skips Crews younger than the grace period |
+| `assets/images/locations/egghead.jpg` | new, the whole Egghead picture on a 3 : 2 canvas (approved) |
 
 ### Tested
 
-- The 13 suites of the rounds before and the 2 new ones, on Python 3.13 and 3.11: all pass (smoke import included). The 2 new ones also
-  on a real PostgreSQL 16.15.
+- The 13 suites of the rounds before and the 3 new ones, on Python 3.13 and 3.11: all pass (smoke import included). The 2 database
+  ones also on a real PostgreSQL 16.15.
 - Not tested: nothing was sent to the real Telegram from here, so the Features button was not pressed by a real prisoner who is an
   admin. The deploy result is the only thing visible of the Hugging Face Space.
 

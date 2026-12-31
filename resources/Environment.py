@@ -816,10 +816,17 @@ LOCATION_WHOLE_CAKE_ISLAND_IMAGE_URL = Environment(
 LOCATION_WANO_COUNTRY_IMAGE_URL = Environment(
     "LOCATION_WANO_COUNTRY_IMAGE_URL", default_value="https://i.imgur.com/vznQ3W2.jpg"
 )
-# For some reason, imgur link preview was showing whole post instead on only image
+# For some reason, imgur link preview was showing whole post instead on only image.
+# The picture of Egghead is a file of this repository (assets/images/locations/egghead.jpg), served
+# by GitHub: the wiki picture is tall and Telegram crops a tall picture in a link preview, so the
+# file is the whole picture on a wider (3:2) canvas. If the file is changed, change the number after
+# "?v=" too, so that Telegram fetches the picture again instead of using the one it kept
 LOCATION_EGGHEAD_IMAGE_URL = Environment(
     "LOCATION_EGGHEAD_IMAGE_URL",
-    default_value="https://static.wikia.nocookie.net/onepiece/images/0/07/Egghead_Infobox.png/revision/latest/scale-to-width-down/228?cb=20250428024126"
+    default_value=(
+        "https://raw.githubusercontent.com/Mega-333-Evolutions/one-piece-bounty-bot/main/"
+        "assets/images/locations/egghead.jpg?v=1"
+    ),
 )
 
 # How long fight immunity lasts in hours. Default: 6 hours
