@@ -499,7 +499,28 @@ GRP_SETTINGS_FEATURES = Command(
     answer_callback=True,
     send_message_if_error=False,
 )
-COMMANDS.append(GRP_SETTINGS)
+COMMANDS.append(GRP_SETTINGS_FEATURES)
+
+# The settings of a group chat that open from /settings (Features is above, the Reddit ones are
+# the next group): an admin of the chat can use them even while arrested (a prisoner who is an
+# admin of the chat can still change the settings of that chat). A screen without a command here
+# gets the default one, that does not allow an arrested user, so each one needs its own. Only an
+# admin of the chat can use them (as the buttons of /settings, which are also limited to the admin
+# who opened it)
+for _settings_screen in (
+    Screen.GRP_SETTINGS_AUTO_DELETE,
+    Screen.GRP_SETTINGS_LANGUAGE,
+):
+    COMMANDS.append(
+        Command(
+            CommandName.EMPTY,
+            _settings_screen,
+            allow_while_arrested=True,
+            only_by_chat_admin=True,
+            answer_callback=True,
+            send_message_if_error=False,
+        )
+    )
 
 # The Reddit settings of a group chat: the main screen and the ones that open from it. Only an admin
 # of the chat can use them (as the buttons of /settings, which are also limited to the admin who
