@@ -40,6 +40,7 @@ from src.service.date_service import (
 from src.service.date_service import get_remaining_duration
 from src.service.message_service import (
     get_image_preview,
+    escape_all_markdown_chars,
     escape_valid_markdown_chars,
     mention_markdown_user,
     get_message_url,
@@ -512,8 +513,15 @@ class ImpelDownNotificationRestrictionPlaced(Notification):
 class ImpelDownNotificationRestrictionRemoved(Notification):
     """Class for impel down restriction remove notifications."""
 
-    def __init__(self):
-        """Constructor"""
+    def __init__(self, reason: str = None):
+        """
+        Constructor
+
+        :param reason: The reason typed by the owner (/free for everyone), as typed. Without it,
+        the notification is the same as always
+        """
+
+        self.reason = reason
 
         super().__init__(
             NotificationCategory.IMPEL_DOWN,
@@ -522,6 +530,15 @@ class ImpelDownNotificationRestrictionRemoved(Notification):
             "IMPEL_DOWN_RESTRICTION_REMOVED_NOTIFICATION_DESCRIPTION",
             "IMPEL_DOWN_RESTRICTION_REMOVED_NOTIFICATION_KEY",
         )
+
+    def build(self) -> str:
+        text = self.text
+        if self.reason:
+            text += phrases.NOTIFICATION_OWNER_REASON.format(
+                escape_all_markdown_chars(self.reason)
+            )
+
+        return text
 
 
 class PredictionResultNotification(Notification):
@@ -960,14 +977,17 @@ class BountyLoanPaymentNotification(Notification):
 class BountyLoanForgivenNotification(Notification):
     """Class for bounty loan forgiven notifications."""
 
-    def __init__(self, loan: BountyLoan = None):
+    def __init__(self, loan: BountyLoan = None, reason: str = None):
         """
         Constructor
 
         :param loan: The loan
+        :param reason: The reason typed by the owner (/forgive for everyone), as typed. Without
+        it, the notification is the same as always
         """
 
         self.loan = loan
+        self.reason = reason
 
         item_id = loan.id if loan is not None else None
         super().__init__(
@@ -987,9 +1007,15 @@ class BountyLoanForgivenNotification(Notification):
         from src.utils.string_utils import get_belly_formatted
 
         loaner: User = self.loan.loaner
-        return self.text.format(
+        text = self.text.format(
             get_belly_formatted(self.loan.amount), loaner.get_markdown_mention()
         )
+        if self.reason:
+            text += phrases.NOTIFICATION_OWNER_REASON.format(
+                escape_all_markdown_chars(self.reason)
+            )
+
+        return text
 
 
 class BountyLoanExpiredNotification(Notification):

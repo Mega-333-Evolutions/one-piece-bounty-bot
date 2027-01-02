@@ -241,6 +241,27 @@ PVT_PCAST = Command(
 )
 COMMANDS.append(PVT_PCAST)
 
+# Owner-only commands to forgive loans and free prisoners. With a target (reply, username or
+# Telegram user ID) they work in private chats and in groups; without one they are only for the
+# private chat. Allowed while arrested: the owner can be in Impel Down too
+PVT_FORGIVE = Command(
+    CommandName.FORGIVE,
+    Screen.PVT_OWNER_FORGIVE,
+    allow_self_reply=True,
+    allow_while_arrested=True,
+    allow_reply_to_arrested=True,
+)
+COMMANDS.append(PVT_FORGIVE)
+
+PVT_FREE = Command(
+    CommandName.FREE,
+    Screen.PVT_OWNER_FREE,
+    allow_self_reply=True,
+    allow_while_arrested=True,
+    allow_reply_to_arrested=True,
+)
+COMMANDS.append(PVT_FREE)
+
 PVT_GAME = Command(
     CommandName.GAME,
     Screen.PVT_GAME,
@@ -589,6 +610,24 @@ GRP_REVERT_PENDING_BOUNTY_ALL = Command(
     allow_reply_to_arrested=True,
 )
 COMMANDS.append(GRP_REVERT_PENDING_BOUNTY_ALL)
+
+GRP_FORGIVE = Command(
+    CommandName.FORGIVE,
+    Screen.GRP_OWNER_FORGIVE,
+    allow_self_reply=True,
+    allow_while_arrested=True,
+    allow_reply_to_arrested=True,
+)
+COMMANDS.append(GRP_FORGIVE)
+
+GRP_FREE = Command(
+    CommandName.FREE,
+    Screen.GRP_OWNER_FREE,
+    allow_self_reply=True,
+    allow_while_arrested=True,
+    allow_reply_to_arrested=True,
+)
+COMMANDS.append(GRP_FREE)
 
 
 def get_by_name(name: str, message_source: MessageSource = MessageSource.ND):

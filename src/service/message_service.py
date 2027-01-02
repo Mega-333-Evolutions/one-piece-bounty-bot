@@ -92,6 +92,22 @@ def escape_valid_markdown_chars(text: str) -> str:
     return re.sub(f"([{re.escape(escape_chars)}])", r"\\\1", text)
 
 
+def escape_all_markdown_chars(text: str) -> str:
+    """
+    Escape every character that has a meaning in MarkdownV2, for a text that a person typed, so
+    that it is shown exactly as typed (escape_valid_markdown_chars leaves out the characters that
+    the bot usually doesn't want as formatting, and the ones that full_message_send escapes by
+    itself: ~ and the backtick are in neither, and an unpaired one makes Telegram refuse the
+    message). A backslash can't be shown and would escape the next character, so it is dropped
+    :param text: Text
+    :return: Escaped text
+    """
+
+    text = text.replace("\\", "")
+
+    return re.sub(r"([_*\[\]()~`>#+\-=|{}.!])", r"\\\1", text)
+
+
 def get_chat_id(
     update: Update = None, chat_id: int = None, send_in_private_chat: bool = False
 ) -> int:

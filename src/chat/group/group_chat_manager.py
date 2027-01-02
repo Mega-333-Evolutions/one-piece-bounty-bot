@@ -18,6 +18,8 @@ from src.chat.common.screens.screen_game_rps import manage as manage_screen_game
 from src.chat.common.screens.screen_game_rr import manage as manage_screen_game_rr
 from src.chat.common.screens.screen_game_selection import manage as manage_screen_game_selection
 from src.chat.common.screens.screen_owner_bounty import manage as manage_screen_owner_bounty
+from src.chat.common.screens.screen_owner_forgive import manage as manage_screen_owner_forgive
+from src.chat.common.screens.screen_owner_free import manage as manage_screen_owner_free
 from src.chat.common.screens.screen_status import manage as manage_screen_show_status
 from src.chat.group.screens.screen_bounty_gift import manage as manage_screen_bounty_gift
 from src.chat.group.screens.screen_bounty_loan import manage as manage_screen_bounty_loan
@@ -268,6 +270,16 @@ async def dispatch_screens(
 
         case Screen.GRP_OWNER_BOUNTY:  # Owner bounty management
             await manage_screen_owner_bounty(
+                update, context, command, user, inbound_keyboard, target_user
+            )
+
+        case Screen.GRP_OWNER_FORGIVE:  # Owner forgive loans
+            await manage_screen_owner_forgive(
+                update, context, command, user, inbound_keyboard, target_user
+            )
+
+        case Screen.GRP_OWNER_FREE:  # Owner free prisoners
+            await manage_screen_owner_free(
                 update, context, command, user, inbound_keyboard, target_user
             )
 

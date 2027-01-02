@@ -1879,6 +1879,8 @@ BOUNTY_LOAN_PAYMENT_NOTIFICATION_KEY = "پرداخت وام"
 BOUNTY_LOAN_FORGIVEN_NOTIFICATION = "وام ฿{} شما از {} بخشیده شد"
 BOUNTY_LOAN_FORGIVEN_NOTIFICATION_DESCRIPTION = "در صورتی که بخواهید هنگام بخشیده شدن وامتان مطلع شوید"
 BOUNTY_LOAN_FORGIVEN_NOTIFICATION_KEY = "بخشش وام"
+# Line added to a notification when the owner gave a reason (/forgive and /free for everyone)
+NOTIFICATION_OWNER_REASON = "\n\n*دلیل*: {}"
 # Notification - Bounty Loan Expired
 BOUNTY_LOAN_EXPIRED_NOTIFICATION = (
     "وام ฿{} شما از {} منقضی شد."

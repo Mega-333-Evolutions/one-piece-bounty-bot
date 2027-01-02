@@ -1,8 +1,9 @@
+import asyncio
 import logging
 import traceback
 
 from src.tg_compat import Update, Message
-from src.tg_compat.error import Forbidden, BadRequest, TimedOut
+from src.tg_compat.error import Forbidden, BadRequest, TimedOut, RetryAfter
 from src.tg_compat.ext import ContextTypes
 
 import resources.Environment as Env
@@ -51,6 +52,61 @@ async def send_notification(
         context.application.create_task(
             send_notification_execute(context, user, notification, should_forward_message, update)
         )
+
+
+# Seconds between two notifications of a batch: about 20 a second, Telegram allows about 30 a
+# second to different chats
+NOTIFICATION_BATCH_DELAY = 0.05
+# Times a notification of a batch is tried again after Telegram asked to wait (flood control)
+NOTIFICATION_BATCH_MAX_TRIES = 3
+# Longest wait, in seconds, accepted for one flood control answer
+NOTIFICATION_BATCH_MAX_WAIT = 60
+
+
+async def send_notifications_batch(
+    context: ContextTypes.DEFAULT_TYPE,
+    items: list[tuple[User, Notification]],
+    delay: float = NOTIFICATION_BATCH_DELAY,
+) -> tuple[int, int]:
+    """
+    Sends many notifications, one after the other and not all at once (send_notification is fire
+    and forget: hundreds of them at the same time hit the flood control of Telegram, which makes
+    Telegram refuse what is over the limit). Each one is written in the language of the player
+    that receives it, and one that fails doesn't stop the others.
+    A player that blocked the bot, or turned the notification off, is not an error: the
+    notification is skipped, as send_notification does
+    :param context: The context object
+    :param items: The players and the notification for each of them
+    :param delay: Seconds to wait between two notifications
+    :return: The number of notifications handled and the number that raised an error
+    """
+
+    handled = 0
+    failed = 0
+
+    for user, notification in items:
+        for attempt in range(1, NOTIFICATION_BATCH_MAX_TRIES + 1):
+            try:
+                with using_language(user.get_language()):
+                    await send_notification_execute(context, user, notification)
+                handled += 1
+                break
+            except RetryAfter as retry_after:
+                wait = retry_after.retry_after
+                wait = wait.total_seconds() if hasattr(wait, "total_seconds") else float(wait)
+                if attempt == NOTIFICATION_BATCH_MAX_TRIES:
+                    logging.warning(f"Flood control, notification to user {user.id} not sent")
+                    failed += 1
+                    break
+                await asyncio.sleep(min(wait, NOTIFICATION_BATCH_MAX_WAIT) + 1)
+            except Exception:  # One failure must not stop the others
+                logging.warning(f"Could not send notification to user {user.id}", exc_info=True)
+                failed += 1
+                break
+
+        await asyncio.sleep(delay)
+
+    return handled, failed
 
 
 async def send_notification_execute(

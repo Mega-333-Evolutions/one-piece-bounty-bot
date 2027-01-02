@@ -31,6 +31,8 @@ class CommandName(StrEnum):
     REVERT_PENDING_BOUNTY_ALL = "rpendingall"
     GCAST = "gcast"
     PCAST = "pcast"
+    FORGIVE = "forgive"
+    FREE = "free"
 
     def get_formatted(self):
         """

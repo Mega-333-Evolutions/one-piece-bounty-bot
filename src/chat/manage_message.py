@@ -1162,6 +1162,8 @@ def is_owner_only_command(command: Command.Command) -> bool:
         CommandName.REVERT_PENDING_BOUNTY_ALL,
         CommandName.GCAST,
         CommandName.PCAST,
+        CommandName.FORGIVE,
+        CommandName.FREE,
     )
 
 

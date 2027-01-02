@@ -5305,14 +5305,14 @@ are used from the first start after the deploy.
   committed. `LOCATION_EGGHEAD_IMAGE_URL` now points at that file in this repository, through GitHub
   (`https://raw.githubusercontent.com/Mega-333-Evolutions/one-piece-bounty-bot/main/assets/images/locations/egghead.jpg?v=1`),
   not at the wiki. If the file is changed some day, the number after `?v=` must be changed too (Telegram keeps the pictures of the
-  links it has fetched).
+  links it has fetched). After the push the link was fetched from here: HTTP 200, `image/jpeg`, the same bytes as the file.
 - **Things to know.** (a) Only the NEW messages of `/reward` show the new preview; a message that was sent before keeps what it has.
   (b) If `LOCATION_EGGHEAD_IMAGE_URL` was set in the settings of the Space, that value wins over the new default: remove it (or
   put the new link) to get the new picture. (c) The Imgur pictures of the other places were not touched; they are wide pictures.
   (d) The picture is served by GitHub, so the repository has to stay public for the link to work.
 - **Tested** (`test_location_preview_image.py`): the url is a raw GitHub url of this repository with a number version, the path is
   a file of the repository that exists, is a real JPEG, is not ignored by git, is 1.3 to 2.0 times wider than tall and under 5 MB,
-  no place uses the old wiki url any more, the invisible link of the notification carries the url, an env override still wins: 18
+  no place uses the old wiki url any more, the invisible link of the notification carries the url, an env override still wins: 16
   checks (fails on the code before).
 
 ### Files
@@ -5331,6 +5331,130 @@ are used from the first start after the deploy.
   ones also on a real PostgreSQL 16.15.
 - Not tested: nothing was sent to the real Telegram from here, so the Features button was not pressed by a real prisoner who is an
   admin. The deploy result is the only thing visible of the Hugging Face Space.
+
+## Round 23 (Dec 28 to Jan 2): owner-only `/forgive` and `/free`
+
+Both commands are for the owner only (`OWNER_ID`). Anybody else gets no answer at all (the same as the other owner commands, in a
+chat and on a button). Both work on one player in the private chat and in a group, and on everybody in the private chat. The
+owner's messages are in English, whatever the language of the chat; the notifications are in the language of each player.
+
+### 1. `/forgive` (`screen_owner_forgive.py`, `bounty_loan_service.py`)
+
+- **One player** (a reply to the player, or `/forgive @username`, or `/forgive <Telegram user ID>`): the bot shows the expired loans
+  of the player, one button each ("฿5,000,000 • Plunder • 12 Dec 2026" or "... • /loan • ..."), the newest first, at most 20 (it says
+  so when there are more). Pressing a loan shows its details: borrower, loaner, **how they got it** (lost a plunder, with a link to
+  the plunder, or asked with the `/loan` command), the amounts (the loan, the tax, what was repaid, what is still to repay), the
+  dates, the deadline (`/loan` loans) and the question "Do you want to forgive this loan?" with **Yes, forgive** / **No**. Yes
+  forgives that loan only, sends the borrower the usual loan forgiven notification (the loaner is not told, the same as when a
+  player forgives a loan himself) and shows the list again. A loan that is not expired any more (repaid, forgiven by somebody else)
+  is not forgiven and nobody is told.
+- **Everybody** (`/forgive` in the private chat, with nobody named): **Plunder loans** or **Regular loans** (or Cancel). Plunder:
+  "Do you want to forgive all expired plunder loans for everyone?"; Regular: "Do you want to forgive all loans for everyone? (The
+  loans expired by /loan cmd)". The question says how many loans of how many players. Yes: the bot asks for a text, the **reason**,
+  that is added ("Reason: ...") to the loan forgiven notification of every player. Then it forgives the loans and shows the
+  statistics (loans forgiven, players whose loans were forgiven, players that were owed, the total forgiven) and sends the
+  notifications in the background; when it is done it tells the owner how many were handled and how many could not be sent.
+- **What "plunder" and "regular" mean.** `BountyLoan.source`: `plunder` is a loan of a lost plunder; `user` is a loan of the `/loan`
+  command, and a loan saved before the source existed (`NULL`) is one of those too.
+- A forgiven loan gets the status `FORGIVEN` and the `forgiven_date`, the same as the player's own forgive.
+
+### 2. `/free` (`screen_owner_free.py`, `impel_down_service.py`)
+
+- **One player** (reply, username or ID): if the player is in Impel Down the bot shows the details: **how they got there** ("Lost a
+  plunder", with the link to the plunder, or "Sent to Impel Down from the dashboard (rules break)"), the reason of the sentence, if it
+  is temporary or permanent, when it started, when it ends and **how much is left of it**, what happened to the bounty (halved or
+  erased, from what to what) and the bounty now. Then "Do you want to free them and end their sentence?" with **Yes, free them** /
+  **No**. Yes ends the sentence, writes a line in the Impel Down log and sends the player the usual restriction removed
+  notification. A player who is not in Impel Down (any more) is told so and nothing is changed or sent.
+- **Everybody** (`/free` in the private chat, with nobody named): **Plunder prisoners** or **Rules break prisoners** (or Cancel).
+  Plunder: "Do you want to free every prisoner who lost plunders?"; Rules break: "Do you want to free every prisoner who is sent to
+  Impel Down by the dashboard?". Yes: the bot asks for the **reason**, frees them, shows the statistics (prisoners freed, and how many
+  of them had a temporary and how many a permanent sentence) and sends each one the restriction removed notification with the
+  reason, in the background, with a report at the end.
+- **What "plunder" and "rules break" mean.** The dashboard does not write where a sentence comes from (`ImpelDownLog.source` stays
+  empty), the plunder does (`plunder`). So a player is a *plunder prisoner* if the newest sentence that is in effect (not reversed,
+  not bailed, not over) has the source `plunder`, and a *rules break prisoner* otherwise (the dashboard, or a player with no log at
+  all). It is the same "current log" that `ImpelDownLog.get_current_for_user` uses.
+- **What freeing does.** The same as the dashboard does: the permanent flag and the release date of the player are cleared and a log
+  line is added (`source` = `admin`, no sentence, the bounty before and after is the same, the reason, if the owner gave one). **The
+  bounty is not given back**: what the plunder halved or erased stays as it is (the dashboard does not give it back either).
+
+### 3. The reason, and how the bot waits for it
+
+- The reason is asked with a message that has a Cancel button; the owner's **next text** is the reason. At most 300 characters (so
+  that the notification fits in a message), spaces around it are cut, a message that is not text (a photo, say) is asked for again.
+  The reason is shown as typed: every character that means something in Telegram's markdown is escaped (`escape_all_markdown_chars`),
+  so a reason with `*` or `_` or `[` cannot break or change the notification.
+- The bot waits **30 minutes** (`REASON_WAIT_MINUTES` in `owner_common.py`). After that the text is not taken as the reason and the
+  owner is told "That request has expired" (a change for everybody must not be made by a text that the owner sent much later,
+  having forgotten the question). The time is kept in memory, so after a restart of the bot the owner is asked to start again.
+- A new `/forgive` or `/free`, or Cancel, or No, ends the wait. A text in a group is never a reason, and a text of anybody who is not
+  the owner is ignored. The wait of `/forgive` is not used by `/free` (different codes in `private_screen_in_edit_id`: 1 and 2 for
+  `/forgive`, 3 and 4 for `/free`, with `private_screen_step` 1).
+
+### 4. Many notifications at once (`notification_service.send_notifications_batch`)
+
+`send_notification` starts each notification as a task that is not waited for, so hundreds of them together would run into
+Telegram's flood control. For the "everybody" cases the notifications go one after the other, about 20 a second
+(`NOTIFICATION_BATCH_DELAY`), each in the language of the player. If Telegram asks to wait (flood control) the bot waits (at most
+60 seconds each time) and tries again, 3 tries at most; another error of one player does not stop the others. A player who blocked
+the bot or turned the notification off is skipped, so the count at the end is "handled" (sent or skipped on purpose) and "could not
+be sent".
+
+### 5. What else changed
+
+- `ImpelDownNotificationRestrictionRemoved(reason=None)` and `BountyLoanForgivenNotification(loan=None, reason=None)` add the new
+  phrase `NOTIFICATION_OWNER_REASON` ("Reason: ...", in English and Persian) when there is a reason. Without one they are exactly as
+  before (the dashboard and the players' own forgive did not change).
+- New screens `PVT_OWNER_FORGIVE` (P83), `PVT_OWNER_FREE` (P84), `GRP_OWNER_FORGIVE` (G38), `GRP_OWNER_FREE` (G39) and the commands
+  `forgive` and `free` (`Screen.py`, `CommandName.py`, `Command.py`, both chat managers). The two private screens are in
+  `SCREENS_WITH_STEP`, for the text step.
+- `message_service.escape_all_markdown_chars`, `list_utils.chunked`, `ImpelDownPrisonerKind`.
+- The loans and the players are changed in parts of 500 in one transaction each, so 10 000 loans or prisoners are not one huge
+  statement. Each part is read again just before it is changed, so a loan that was repaid, or a player who paid the bail, since the
+  list was made is left as it is.
+
+### Files
+
+| File | Change |
+|---|---|
+| `src/chat/common/screens/screen_owner_forgive.py`, `screen_owner_free.py`, `owner_common.py` | new: the two screens and what they share (the target, the reason, the wait) |
+| `src/service/bounty_loan_service.py` | expired loans (list, count, forgive, statistics, notifications) |
+| `src/service/impel_down_service.py` | prisoners (kind, current logs, free, statistics, notifications) |
+| `src/service/notification_service.py` | `send_notifications_batch` |
+| `src/model/enums/Notification.py`, `resources/phrases_en.py`, `phrases_fa.py` | the reason in the two notifications, `NOTIFICATION_OWNER_REASON` |
+| `src/model/enums/Screen.py`, `CommandName.py`, `Command.py`, `impel_down/ImpelDownPrisonerKind.py` | the screens, the commands, the kinds of prisoner |
+| `src/chat/manage_message.py` | `forgive` and `free` are owner only |
+| `src/chat/group/group_chat_manager.py`, `src/chat/private/private_chat_manager.py` | the two screens in the dispatchers |
+| `src/service/message_service.py`, `src/utils/list_utils.py` | `escape_all_markdown_chars`, `chunked` |
+
+### Tested
+
+- `test_owner_forgive_free.py` (real tables, real dispatchers, real keyboards; Telegram is a recorder; every message is also run
+  through the real markdown converter): 592 checks. The two commands in the private chat and in a group through the real
+  dispatchers; the owner gate; the lists, the details and the buttons (every button fits in the 64 bytes of a callback); the
+  username, the ID, the reply, an unknown player; a loan or prisoner that changed since the list was made; 1203 loans and 1203
+  prisoners (parts of 500); the reason (empty, 300 and 301 characters, spaces, 8 hostile texts with markdown, the 30 minutes, after a
+  restart, somebody else, in a group, the other command's state, a new command, Cancel, No); the notifications in English and
+  Persian; the paced sender (pause, flood control, the cap, an error); 1250 loans in one go.
+- The tests were also checked the other way: **57 deliberate mistakes** were put in the code one at a time (a wrong filter, a missing
+  owner check, an unescaped reason, a command not wired into a dispatcher, the wait not ended, and so on) and each made the suite
+  fail. The first rounds showed holes in the tests: the group version of the commands was not run through the real group
+  dispatcher, a "No" or Cancel after a "Yes" was not checked to end the wait, a loan that changes between the check and the update,
+  the bailed and the reversed logs, the buttons for everybody pressed in a group, and two checks of the wait that used a copy of
+  the owner without the state and so tested nothing. All of these tests were added or fixed, and now all 57 make the suite fail.
+- The suite and the 16 of the rounds before pass on Python 3.13 and 3.11; the new one also on a real PostgreSQL 16.15.
+- Not tested: nothing was sent to the real Telegram from here (the screens, the paging of the notifications and what Telegram
+  answers to a blocked bot were tested with a recorder and with errors made by hand). Whether a player gets the notification can only be
+  seen on the real bot. The deploy result is the only thing visible of the Hugging Face Space.
+
+### What to know
+
+- The "everybody" commands work in the private chat only. In a group, `/forgive` or `/free` with nobody named answers with a note.
+- Freeing does not restore a bounty that the plunder halved or erased, and a forgiven loan cannot be brought back by the bot.
+- The loaner is not told that a loan was forgiven (the same as the player's own forgive).
+- The count at the end of the notifications cannot tell a player who blocked the bot from a player who got it.
+- `/smedia` (a start picture or GIF for the welcome message) is not in this round.
 
 ## Known limitations / things worth knowing
 

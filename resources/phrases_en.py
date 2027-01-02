@@ -1881,6 +1881,8 @@ BOUNTY_LOAN_PAYMENT_NOTIFICATION_KEY = "Bounty loan payment"
 BOUNTY_LOAN_FORGIVEN_NOTIFICATION = "Your loan of ฿{} from {} has been forgiven"
 BOUNTY_LOAN_FORGIVEN_NOTIFICATION_DESCRIPTION = "If to be notified when your loan is forgiven"
 BOUNTY_LOAN_FORGIVEN_NOTIFICATION_KEY = "Bounty loan forgiven"
+# Line added to a notification when the owner gave a reason (/forgive and /free for everyone)
+NOTIFICATION_OWNER_REASON = "\n\n*Reason*: {}"
 # Notification - Bounty Loan Expired
 BOUNTY_LOAN_EXPIRED_NOTIFICATION = (
     "Your loan of ฿{} from {} has expired."
